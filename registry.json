@@ -77,7 +77,7 @@
       "name": "Starboard",
       "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
       "author": "HEKI111",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "category": "productivity",
       "kind": "dsh",
       "tags": [
