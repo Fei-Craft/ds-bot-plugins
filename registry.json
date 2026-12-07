@@ -4,7 +4,7 @@
     {
       "id": "mcp:chrome-devtools-mcp",
       "name": "Chrome DevTools MCP",
-      "description": "Control Chrome tabs via the Chrome DevTools Protocol outside DS Bot's sidebar.",
+      "description": "Chrome DevTools Protocol (CDP) tools for browser automation and debugging outside DS Bot's sidebar.",
       "author": "ChromeDevTools",
       "category": "browser",
       "slot": "browser",
@@ -34,7 +34,7 @@
       "locales": {
         "zh": {
           "name": "Chrome DevTools MCP",
-          "description": "基于 Chrome DevTools 协议的浏览器 MCP 服务，可操控宿主侧栏之外的 Chrome 窗口。"
+          "description": "基于 Chrome DevTools 协议的浏览器 MCP 服务，可调试宿主侧栏之外的 Chrome。"
         }
       }
     },
@@ -56,8 +56,8 @@
       "toolPrefixes": [
         "browser_"
       ],
-      "homepage": "https://github.com/microsoft/playwright",
-      "repository": "https://github.com/microsoft/playwright",
+      "homepage": "https://github.com/microsoft/playwright-mcp",
+      "repository": "https://github.com/microsoft/playwright-mcp",
       "install": {
         "mcp": {
           "transport": "stdio",
