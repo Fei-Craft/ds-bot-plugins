@@ -4,7 +4,7 @@
     {
       "id": "mcp:chrome-devtools-mcp",
       "name": "Chrome DevTools MCP",
-      "description": "Chrome DevTools Protocol MCP server (chrome-devtools-mcp). Controls an external Chrome window outside DS Bot's sidebar.",
+      "description": "Control Chrome tabs via the Chrome DevTools Protocol outside DS Bot's sidebar.",
       "author": "ChromeDevTools",
       "category": "browser",
       "slot": "browser",
@@ -34,7 +34,7 @@
       "locales": {
         "zh": {
           "name": "Chrome DevTools MCP",
-          "description": "基于 Chrome DevTools 协议的浏览器 MCP 服务，操控外部 Chrome 窗口，不显示在 DS Bot 侧边栏。"
+          "description": "基于 Chrome DevTools 协议的浏览器 MCP 服务，可操控宿主侧栏之外的 Chrome 窗口。"
         }
       }
     },
@@ -56,8 +56,8 @@
       "toolPrefixes": [
         "browser_"
       ],
-      "homepage": "https://github.com/microsoft/playwright-mcp",
-      "repository": "https://github.com/microsoft/playwright-mcp",
+      "homepage": "https://github.com/microsoft/playwright",
+      "repository": "https://github.com/microsoft/playwright",
       "install": {
         "mcp": {
           "transport": "stdio",
@@ -77,7 +77,7 @@
       "name": "Starboard",
       "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
       "author": "HEKI111",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "category": "productivity",
       "kind": "dsh",
       "tags": [
@@ -92,7 +92,7 @@
       "repository": "https://github.com/HEKI111/dsbot-starboard",
       "install": {
         "packageName": "dsbot-starboard",
-        "spec": "latest"
+        "spec": "dsbot-starboard@latest"
       },
       "locales": {
         "zh": {
