@@ -1,0 +1,416 @@
+import assert from 'node:assert/strict'
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import {
+  contractCheck,
+  createRunner,
+  createUpstream,
+  defaultCacheDir,
+  gitEnv,
+  latestTag,
+  latestVersion,
+  pickLatestTag,
+} from '../lib/upstream.js'
+
+async function makeTemp(prefix) {
+  return mkdtemp(join(tmpdir(), prefix))
+}
+
+async function cleanTemp(dir) {
+  await rm(dir, { recursive: true, force: true }).catch(() => {})
+}
+
+async function makeFixtureUpstream(root, { version = '1.160.0', name = 'dsh-plugin-adeck', skills = 2 } = {}) {
+  await mkdir(join(root, '.dsh'), { recursive: true })
+  await writeFile(join(root, '.dsh', 'package.json'), JSON.stringify({ name, version }))
+  // Mirrors upstream: the module resolves `skills/` from its own location.
+  await writeFile(join(root, '.dsh', 'index.mjs'), [
+    'import { existsSync, readdirSync } from "node:fs"',
+    'import { dirname, join, resolve } from "node:path"',
+    'import { fileURLToPath } from "node:url"',
+    'const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")',
+    'const skillsRoot = resolve(repoRoot, "skills")',
+    `const expected = ${skills}`,
+    'export function apply() {}',
+    'export function createRyugiSkillProvider(rootDir = skillsRoot) {',
+    '  return { name: "adeck", list: async () => {',
+    '    if (expected <= 0) return []',
+    '    let entries = []',
+    '    try { entries = readdirSync(rootDir) } catch { return [] }',
+    '    return entries',
+    '      .filter((name) => existsSync(join(rootDir, name, "SKILL.md")))',
+    '      .map((name) => ({ name: `adeck-${name}`, path: join(rootDir, name, "SKILL.md") }))',
+    '  } }',
+    '}',
+    'export function getBootstrapContent() {',
+    '  try { return join(skillsRoot, "route", "SKILL.md") } catch { return null }',
+    '}',
+    '',
+  ].join('\n'))
+  for (let i = 0; i < skills; i++) {
+    await mkdir(join(root, 'skills', `skill-${i}`), { recursive: true })
+    await writeFile(join(root, 'skills', `skill-${i}`, 'SKILL.md'), '---\nname: skill\n---\nbody\n')
+  }
+}
+
+function fakeRun(handlers) {
+  const calls = []
+  const run = async (command, args, options) => {
+    calls.push({ command, args, options })
+    for (const handler of handlers) {
+      const result = await handler(command, args, options)
+      if (result) return result
+    }
+    throw new Error(`unexpected run: ${command} ${args.join(' ')}`)
+  }
+  return { run, calls }
+}
+
+test('pickLatestTag picks the numerically highest stable vX.Y.Z', () => {
+  const out = [
+    'aaaa\trefs/tags/v1.9.9',
+    'bbbb\trefs/tags/v1.10.0',
+    'cccc\trefs/tags/v1.10.0-rc.1',
+    'dddd\trefs/tags/v2.0.0-beta.1',
+    'eeee\trefs/tags/v1.10.01',
+    '',
+  ].join('\n')
+  assert.equal(pickLatestTag(out), 'v1.10.0')
+})
+
+test('pickLatestTag returns null without a stable tag', () => {
+  assert.equal(pickLatestTag('aaaa\trefs/tags/v1.0.0-rc.1\n'), null)
+  assert.equal(pickLatestTag(''), null)
+})
+
+test('latestTag runs git ls-remote and ignores non-tag output', async () => {
+  const { run, calls } = fakeRun([
+    (command, args) => command === 'git' && args[0] === 'ls-remote' ? { code: 0, stdout: 'abcdef\trefs/tags/v1.160.0\n', stderr: '' } : null,
+  ])
+  assert.equal(await latestTag(run), 'v1.160.0')
+  assert.equal(await latestVersion(run), '1.160.0')
+  assert.equal(calls[0].args[0], 'ls-remote')
+  assert.equal(calls[0].args[1], '--tags')
+  assert.equal(calls[0].args[2], '--refs')
+})
+
+test('latestTag throws on a failed ls-remote', async () => {
+  const { run } = fakeRun([
+    () => ({ code: 128, stdout: '', stderr: 'fatal: unable to access the repository' }),
+  ])
+  await assert.rejects(() => latestTag(run), /git ls-remote failed/)
+})
+
+test('gitEnv removes GIT_CONFIG_* and disables terminal prompts', () => {
+  const env = {
+    PATH: '/usr/bin',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'http.extraHeader',
+    GIT_CONFIG_VALUE_0: 'X-Secret: 1',
+    GIT_CONFIG_PARAMETERS: "'foo'='bar'",
+    GIT_TERMINAL_PROMPT: '1',
+  }
+  const out = gitEnv(env)
+  assert.deepEqual(Object.keys(out).sort(), ['GIT_TERMINAL_PROMPT', 'PATH'])
+  assert.equal(out.GIT_TERMINAL_PROMPT, '0')
+  assert.equal(env.GIT_CONFIG_COUNT, '1')
+})
+
+test('defaultCacheDir honours XDG_CACHE_HOME', () => {
+  assert.equal(defaultCacheDir({ XDG_CACHE_HOME: '/tmp/xdg' }), join('/tmp/xdg', 'ds-bot-plugin-adeck'))
+})
+
+test('contractCheck accepts a valid fixture, rejects missing skills, wrong name, wrong version', async () => {
+  const root = await makeTemp('adeck-contract-')
+  try {
+    const ok = join(root, 'ok')
+    await makeFixtureUpstream(ok)
+    assert.equal((await contractCheck(ok, '1.160.0')).ok, true)
+
+    const noSkills = join(root, 'no-skills')
+    await makeFixtureUpstream(noSkills, { skills: 0 })
+    assert.match((await contractCheck(noSkills, '1.160.0')).reason, /no skills/)
+
+    const wrongName = join(root, 'wrong-name')
+    await makeFixtureUpstream(wrongName, { name: 'something-else' })
+    assert.match((await contractCheck(wrongName, '1.160.0')).reason, /unexpected package name/)
+
+    const wrongVersion = join(root, 'wrong-version')
+    await makeFixtureUpstream(wrongVersion, { version: '9.9.9' })
+    assert.match((await contractCheck(wrongVersion, '1.160.0')).reason, /unexpected version/)
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+function fixtureFetcher(fixtures) {
+  return async (command, args) => {
+    if (command === 'git' && args[0] === 'clone') {
+      // `git clone ... REPO <tmp>`: populate the target directory from a fixture.
+      const target = args[args.length - 1]
+      const version = args[args.indexOf('--branch') + 1].replace(/^v/, '')
+      const source = fixtures[version]
+      if (!source) return { code: 128, stdout: '', stderr: `unknown fixture ${version}` }
+      await cp(source, target, { recursive: true })
+      await mkdir(join(target, '.git'), { recursive: true })
+      await writeFile(join(target, '.git', 'HEAD'), 'ref: refs/heads/main\n')
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    if (command === 'git' && args[0] === '-C' && args[2] === 'sparse-checkout') {
+      return { code: 0, stdout: '', stderr: '' }
+    }
+    if (command === 'git' && args[0] === 'ls-remote') {
+      return { code: 0, stdout: Object.keys(fixtures).map(v => `abcdef\trefs/tags/v${v}\n`).join(''), stderr: '' }
+    }
+    return null
+  }
+}
+
+test('ensureVersion clones, strips .git, writes .ok and reuses the cache', async () => {
+  const root = await makeTemp('adeck-ensure-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'))
+    const fixtures = { '1.160.0': join(fixturesRoot, '1.160.0') }
+    const cacheDir = join(root, 'cache')
+    const upstream = createUpstream({ cacheDir, run: fixtureFetcher(fixtures) })
+
+    const first = await upstream.ensureVersion('1.160.0')
+    assert.equal(first.ok, true)
+    assert.equal(first.skills, 2)
+    assert.equal(await readFile(join(upstream.versionDir('1.160.0'), '.ok'), 'utf8'), '1.160.0\n')
+    await assert.rejects(() => readFile(join(upstream.versionDir('1.160.0'), '.git', 'HEAD'), 'utf8'), /ENOENT/)
+
+    let clones = 0
+    const countingRun = async (command, args, options) => {
+      if (command === 'git' && args[0] === 'clone') clones += 1
+      return fixtureFetcher(fixtures)(command, args, options)
+    }
+    const cached = createUpstream({ cacheDir, run: countingRun })
+    const second = await cached.ensureVersion('1.160.0')
+    assert.equal(second.ok, true)
+    assert.equal(clones, 0)
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion removes the temp directory on a failed contract check', async () => {
+  const root = await makeTemp('adeck-ensure-fail-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.161.0'), { version: '1.161.0', skills: 0 })
+    const fixtures = { '1.161.0': join(fixturesRoot, '1.161.0') }
+    const cacheDir = join(root, 'cache')
+    const upstream = createUpstream({ cacheDir, run: fixtureFetcher(fixtures) })
+    const result = await upstream.ensureVersion('1.161.0')
+    assert.equal(result.ok, false)
+    assert.match(result.reason, /no skills/)
+    const { readdir } = await import('node:fs/promises')
+    assert.deepEqual(await readdir(cacheDir), [])
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion returns a module whose default skills root is the final directory', async () => {
+  const root = await makeTemp('adeck-ensure-final-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0', skills: 3 })
+    const fixtures = { '1.160.0': join(fixturesRoot, '1.160.0') }
+    const cacheDir = join(root, 'cache')
+    const upstream = createUpstream({ cacheDir, run: fixtureFetcher(fixtures) })
+    const result = await upstream.ensureVersion('1.160.0')
+    assert.equal(result.ok, true)
+    assert.equal(result.dir, upstream.versionDir('1.160.0'))
+    // The module upstream's `apply` would call must list its skills from the
+    // final cache directory (the temp path no longer exists after the rename).
+    const listed = await result.module.createRyugiSkillProvider().list()
+    assert.deepEqual(listed.map(s => s.name).sort(), ['adeck-skill-0', 'adeck-skill-1', 'adeck-skill-2'])
+    assert.ok(listed.every(s => s.path.startsWith(upstream.versionDir('1.160.0'))))
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion and start remove leftover tmp-* directories but keep unrelated entries', async () => {
+  const root = await makeTemp('adeck-ensure-tmp-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0' })
+    const fixtures = { '1.160.0': join(fixturesRoot, '1.160.0') }
+    const cacheDir = join(root, 'cache')
+    await mkdir(join(cacheDir, 'tmp-crashed'), { recursive: true })
+    await writeFile(join(cacheDir, 'tmp-crashed', 'junk.txt'), 'x')
+    await writeFile(join(cacheDir, 'tmp-file'), 'file, not a directory')
+    await mkdir(join(cacheDir, 'other'), { recursive: true })
+    const upstream = createUpstream({ cacheDir, run: fixtureFetcher(fixtures) })
+    await upstream.ensureVersion('1.160.0')
+    const { readdirSync } = await import('node:fs')
+    const left = readdirSync(cacheDir).sort()
+    assert.deepEqual(left, ['other', 'tmp-file', 'versions'])
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+function runnerHarness(options = {}) {
+  const activations = []
+  const disposed = []
+  const logs = []
+  let state = {}
+  const runner = createRunner({
+    policy: { allow: () => true },
+    version: options.version ?? 'latest',
+    checkIntervalHours: options.checkIntervalHours ?? 24,
+    cacheDir: options.cacheDir,
+    run: options.run,
+    log: (level, message) => logs.push(`${level}: ${message}`),
+    activate: (module, policy) => {
+      const entry = { module, policy, disposed: false }
+      activations.push(entry)
+      return { dispose: () => { entry.disposed = true; disposed.push(entry); return Promise.resolve() } }
+    },
+    onState: next => { state = next },
+  })
+  return { runner, activations, disposed, logs, getState: () => state }
+}
+
+async function fixtureSet(root, specs) {
+  const map = {}
+  for (const [version, options] of Object.entries(specs)) {
+    const dir = join(root, 'fixtures', version)
+    await makeFixtureUpstream(dir, { version, ...options })
+    map[version] = dir
+  }
+  return map
+}
+
+test('runner: fresh fetch activates the latest version and records state', async () => {
+  const root = await makeTemp('adeck-runner-fresh-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const { runner, activations, getState } = runnerHarness({
+      cacheDir: join(root, 'cache'),
+      run: fixtureFetcher(fixtures),
+    })
+    await runner.start()
+    await waitFor(() => activations.length === 1)
+    assert.equal(runner.liveVersion, '1.160.0')
+    assert.equal(typeof activations[0].module.apply, 'function')
+    await waitFor(() => getState().current === '1.160.0')
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail('timed out waiting for condition')
+}
+
+test('runner: pinned version skips ls-remote and activates that version', async () => {
+  const root = await makeTemp('adeck-runner-pinned-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const calls = []
+    const fetch = fixtureFetcher(fixtures)
+    const { runner, activations } = runnerHarness({
+      version: '1.160.0',
+      cacheDir: join(root, 'cache'),
+      run: async (command, args, options) => { calls.push(args[0]); return fetch(command, args, options) },
+    })
+    await runner.start()
+    assert.equal(activations.length, 1)
+    assert.equal(runner.liveVersion, '1.160.0')
+    assert.equal(calls.includes('ls-remote'), false)
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: ls-remote failure with a cached current still activates the cached version', async () => {
+  const root = await makeTemp('adeck-runner-offline-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: Date.now() })
+
+    const { runner, activations } = runnerHarness({
+      cacheDir,
+      run: async (command, args, options) => {
+        if (command === 'git' && args[0] === 'ls-remote') return { code: 128, stdout: '', stderr: 'fatal: could not resolve host' }
+        return fetch(command, args, options)
+      },
+    })
+    await runner.start()
+    assert.equal(activations.length, 1)
+    assert.equal(runner.liveVersion, '1.160.0')
+    await waitFor(() => runner.isLive)
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: a newer version that fails the contract keeps the current version', async () => {
+  const root = await makeTemp('adeck-runner-fail-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {}, '1.161.0': { skills: 0 } })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: 0 })
+
+    const { runner, activations, logs } = runnerHarness({ cacheDir, run: fetch })
+    await runner.start()
+    await runner.checkForUpdate()
+    assert.equal(runner.liveVersion, '1.160.0')
+    assert.equal(activations.length, 1)
+    assert.equal(activations[0].disposed, false)
+    assert.ok(logs.some(line => line.includes('failed to fetch')), logs.join('\n'))
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: a newer version that passes swaps live and disposes the old fiber', async () => {
+  const root = await makeTemp('adeck-runner-swap-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {}, '1.161.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: 0 })
+
+    const { runner, activations } = runnerHarness({ cacheDir, run: fetch })
+    await runner.start()
+    assert.equal(activations.length, 1)
+    await runner.checkForUpdate()
+    assert.equal(runner.liveVersion, '1.161.0')
+    assert.equal(activations.length, 2)
+    assert.equal(activations[0].disposed, true)
+    assert.equal(activations[1].disposed, false)
+    const state = await runner.upstream.readState()
+    assert.equal(state.current, '1.161.0')
+    assert.equal(state.previousVersion, '1.160.0')
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
