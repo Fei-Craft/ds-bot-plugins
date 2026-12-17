@@ -128,13 +128,16 @@ export function createDsBotPolicy({ host, injectInGroups }) {
       try {
         const sessionId = agent?.id ?? agent?.session?.header?.id
         if (!sessionId) return true
-        const sc = host.resolveSessionContext(sessionId)
-        if (!sc) return true
-        if (sc.roomId && !injectInGroups) return false
-        if (sc.botId) {
+        const sc = host.resolveSessionContext?.(sessionId)
+        // A room's own session (room.id) resolves to no bot and no room through
+        // resolveSessionContext; DS Bot identifies it with roomOf.
+        const room = host.rt?.roomOf?.(sessionId)
+        if ((sc?.roomId || room) && !injectInGroups) return false
+        const botId = sc?.botId
+        if (botId) {
           const offFor = host.rt?.state?.plugins?.offFor
-          if (Array.isArray(offFor?.['ext:adeck']) && offFor['ext:adeck'].includes(sc.botId)) return false
-          if (Array.isArray(offFor?.['dsh:ds-bot-plugin-adeck']) && offFor['dsh:ds-bot-plugin-adeck'].includes(sc.botId)) return false
+          if (Array.isArray(offFor?.['ext:adeck']) && offFor['ext:adeck'].includes(botId)) return false
+          if (Array.isArray(offFor?.['dsh:ds-bot-plugin-adeck']) && offFor['dsh:ds-bot-plugin-adeck'].includes(botId)) return false
         }
         return true
       } catch {

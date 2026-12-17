@@ -182,6 +182,22 @@ test('DS Bot policy: group sessions are denied by default and allowed with injec
   assert.equal(allowGroups.allow({ id: 'group-1' }), true)
 })
 
+test('DS Bot policy: a room session resolveSessionContext does not map is denied through roomOf', () => {
+  const host = {
+    // A room's own session (DS Bot room.id) resolves to no bot and no room.
+    resolveSessionContext: (id) => ({ sessionId: id, botId: null, botName: null, roomId: null, roomName: null }),
+    rt: {
+      roomOf: (id) => (id === 'room-session' ? { id: 'room-session', name: 'AdeckProbe' } : undefined),
+      state: { plugins: { offFor: {} } },
+    },
+  }
+  const deny = createDsBotPolicy({ host, injectInGroups: false })
+  assert.equal(deny.allow({ id: 'room-session' }), false)
+  assert.equal(deny.allow({ id: 'plain-session' }), true)
+  const allowGroups = createDsBotPolicy({ host, injectInGroups: true })
+  assert.equal(allowGroups.allow({ id: 'room-session' }), true)
+})
+
 test('DS Bot policy: a Bot switched off for ext:adeck or dsh:ds-bot-plugin-adeck is denied', () => {
   const host = {
     resolveSessionContext: () => ({ sessionId: 's1', botId: 'bot-2', roomId: null }),
