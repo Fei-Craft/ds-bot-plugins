@@ -90,7 +90,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-bitwarden-secrets",
-        "spec": "git+https://github.com/Fei-Craft/ds-bot-plugins.git#16f32e71b748bcace73da53e2f7dea9b2ce1a727&path:/plugins/bitwarden-secrets"
+        "spec": "git+https://github.com/Fei-Craft/ds-bot-plugins.git#e898360f5a003bf538d002b649c583936bed6651&path:/plugins/bitwarden-secrets"
       },
       "locales": {
         "zh": {
