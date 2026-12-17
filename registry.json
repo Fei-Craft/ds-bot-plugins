@@ -71,6 +71,33 @@
           "description": "官方 Playwright MCP 服务（@playwright/mcp），在独立外部浏览器窗口运行，不显示在 DS Bot 侧边栏。"
         }
       }
+    },
+    {
+      "id": "dsh:ds-bot-plugin-git-commit-tree",
+      "name": "Git Commit Tree",
+      "description": "Sidebar app that shows the commit history of the Git repository behind the current session's working folder: a swim-lane commit graph, branches and tags, per-commit detail with file changes, and a commit activity chart. Reads DS Bot's own api/bot route only, with no Node process and no external network. Adapted from git-tree by Microbiosis (Apache-2.0).",
+      "author": "Microbiosis (original); DS Bot sidebar adaptation",
+      "category": "dev",
+      "kind": "dsh",
+      "version": "0.1.0",
+      "tags": [
+        "git",
+        "commit-graph",
+        "sidebar",
+        "dev"
+      ],
+      "homepage": "https://github.com/Fei-Craft/ds-bot-plugins/tree/main/plugins/git-commit-tree",
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-plugin-git-commit-tree",
+        "spec": "github:Fei-Craft/ds-bot-plugins#7e4ca098df38f52b631b7e8efacd4354b451e838&path:plugins/git-commit-tree"
+      },
+      "locales": {
+        "zh": {
+          "name": "Git 提交树",
+          "description": "侧边栏应用：展示当前会话工作目录所在 Git 仓库的提交历史——泳道式提交图、分支与标签、提交详情与文件改动，以及提交活跃度小图。只走 DS Bot 自身的 api/bot 通道，无 Node 进程，不访问外部网络。改编自 Microbiosis 的 git-tree（Apache-2.0）。"
+        }
+      }
     }
   ]
 }
