@@ -1,0 +1,26 @@
+{
+  "name": "ds-bot-plugin-model-panel",
+  "version": "0.1.0",
+  "description": "Model panel for the DS Bot sidebar: browse the model routes DS Bot serves, toggle the models a route keeps, and read token usage per model.",
+  "keywords": [
+    "dsh-plugin",
+    "ds-bot",
+    "sidebar",
+    "models",
+    "usage"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "entry": "./ui/index.js",
+      "name": "Model Panel"
+    }
+  }
+}
