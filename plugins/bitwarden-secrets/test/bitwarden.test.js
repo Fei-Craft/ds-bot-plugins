@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import * as bitwardenPlugin from '../index.js'
 import { apply, createBitwardenPluginDescriptor } from '../index.js'
 import { findExecutable, launchOf } from '../bitwarden-cli.js'
 import { createBitwardenDriver, isBitwardenReference, parseBitwardenReference, validateBitwardenConfig } from '../bitwarden.js'
@@ -392,6 +393,12 @@ test('Bitwarden plugin apply registers the native descriptor and its effect unre
   ctxService = { registerPlugin(spec) { late.push(spec); return () => {} } }
   serviceListener('dsBotPlugins')
   assert.equal(late.length, 1)
+})
+
+test('Bitwarden plugin does not export an illegal Cordis optional inject map', () => {
+  assert.equal(Object.hasOwn(bitwardenPlugin, 'inject'), false)
+  assert.equal(Object.hasOwn(bitwardenPlugin, 'name'), true)
+  assert.equal(typeof bitwardenPlugin.apply, 'function')
 })
 
 test('Bitwarden plugin mount checks host support, creates a fresh driver, and exposes its dispose', () => {

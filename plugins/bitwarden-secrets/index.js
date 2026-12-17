@@ -11,7 +11,6 @@ import {
 } from './bitwarden.js'
 
 export const name = 'ds-bot-bitwarden-secrets'
-export const inject = { optional: ['dsBotPlugins'] }
 
 export const BITWARDEN_SECRET_PROVIDER = Object.freeze({
   kind: BITWARDEN_KIND,
