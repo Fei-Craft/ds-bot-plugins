@@ -91,7 +91,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-model-panel",
-        "spec": "github:Fei-Craft/ds-bot-plugins#1440abf880ce3badaf144d91f4675856af7e631b&path:plugins/model-panel"
+        "spec": "github:Fei-Craft/ds-bot-plugins#6b84b73925c0bd8dfbd9c82b62b69d5254b3043a&path:plugins/model-panel"
       },
       "locales": {
         "zh": {
