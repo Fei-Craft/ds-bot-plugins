@@ -41,6 +41,7 @@ const PASSWORD_FIELD = 'password'
 const BUILTIN_FIELDS = new Set([PASSWORD_FIELD, 'username', 'notes', 'uri', 'totp'])
 
 const SHELL_META = '!&()*;<>?[]^`{|}~$\'"#'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function hasControlChars(value) {
   for (const ch of value) {
@@ -183,9 +184,9 @@ function runBitwardenCli(bin, args, { timeoutMs, signal, env }) {
     let launch
     try {
       const resolvedBin = process.platform === 'win32' && !bin.includes('/') && !bin.includes('\\')
-        ? (findExecutable(bin) ?? bin)
+        ? (findExecutable(bin, { env }) ?? bin)
         : bin
-      launch = launchOf(resolvedBin, args)
+      launch = launchOf(resolvedBin, args, { env })
     } catch (error) {
       reject(cliError('Bitwarden CLI could not start.', error?.code ?? 'BITWARDEN_CLI_SPAWN_ERROR'))
       return
@@ -292,7 +293,15 @@ export function createBitwardenDriver({
   const prefixRbw = Array.isArray(rbwBinArgs) ? rbwBinArgs.map(String) : []
   const baseEnv = () => {
     const extra = typeof env === 'function' ? env() : env
-    return extra ? { ...process.env, ...extra } : { ...process.env }
+    const next = { ...process.env }
+    if (extra) {
+      for (const [key, value] of Object.entries(extra)) {
+        const existing = Object.keys(next).find(entry => entry.toUpperCase() === key.toUpperCase())
+        if (existing !== undefined && existing !== key) delete next[existing]
+        next[key] = value
+      }
+    }
+    return next
   }
 
   let selection = null
@@ -300,6 +309,18 @@ export function createBitwardenDriver({
   let suppressEnvSession = false
   let rbwDetached = false
   let disposed = false
+  let sessionGeneration = 0
+
+  const sessionIsCurrent = generation => !disposed && generation === sessionGeneration
+  const sessionChangedError = () => disposed
+    ? cliError('Bitwarden driver is disposed.', 'BITWARDEN_DRIVER_DISPOSED')
+    : cliError('Bitwarden session changed during the operation.', 'BITWARDEN_SESSION_CHANGED')
+  const staleStatusView = (normalized, backend, generation) => {
+    if (disposed) return viewOf(normalized, 'unavailable', { code: 'BITWARDEN_DRIVER_DISPOSED' })
+    if (generation === sessionGeneration) return undefined
+    return viewOf(normalized, 'locked', { backend: backend ?? null, canUnlock: backend === 'bw' && !disposed, code: 'BITWARDEN_SESSION_CHANGED' })
+  }
+  const abortError = () => cliError('Bitwarden CLI call was aborted.', 'ABORT_ERR')
 
   const envSession = () => {
     if (suppressEnvSession) return ''
@@ -332,6 +353,7 @@ export function createBitwardenDriver({
       await run(['--version'], { timeoutMs: Math.min(timeoutMs, 5000) })
       return true
     } catch (error) {
+      if (error?.code === 'ABORT_ERR') throw error
       if (error?.code === 'BITWARDEN_CLI_NOT_FOUND') return false
       // A binary that exists but cannot answer is still the chosen backend: do not
       // silently try another one because a probe failed.
@@ -340,14 +362,17 @@ export function createBitwardenDriver({
   }
 
   async function chooseBackend(normalized, signal) {
+    if (signal?.aborted) throw abortError()
     if (normalized.backend === 'bw' || normalized.backend === 'rbw') return normalized.backend
     const key = JSON.stringify([normalized.backend, normalized.serverUrl ?? ''])
     if (selection !== null && selection.key === key) return selection.backend
     if (await versionWorks(args => runBw(args, { signal }))) {
+      if (signal?.aborted) throw abortError()
       selection = { key, backend: 'bw' }
       return 'bw'
     }
     if (await versionWorks(args => runRbw(args, { signal }))) {
+      if (signal?.aborted) throw abortError()
       selection = { key, backend: 'rbw' }
       return 'rbw'
     }
@@ -366,15 +391,19 @@ export function createBitwardenDriver({
     return viewOf(normalized, 'error', { backend, serverUrl, code: 'BITWARDEN_INVALID_STATUS' })
   }
 
-  async function bwStatus(normalized, signal) {
+  async function bwStatus(normalized, signal, generation = sessionGeneration) {
     let raw
     try {
       // The session is passed only through BW_SESSION in the child environment, never argv.
       raw = await runBw(['status'], { signal })
     } catch (error) {
+      const stale = staleStatusView(normalized, 'bw', generation)
+      if (stale) return stale
       const unavailable = error?.code === 'BITWARDEN_CLI_NOT_FOUND'
       return viewOf(normalized, unavailable ? 'unavailable' : 'error', { backend: 'bw', code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
     }
+    const stale = staleStatusView(normalized, 'bw', generation)
+    if (stale) return stale
     const data = parseJson(raw)
     if (data === null || typeof data !== 'object') {
       return viewOf(normalized, 'error', { backend: 'bw', code: 'BITWARDEN_INVALID_OUTPUT' })
@@ -384,15 +413,19 @@ export function createBitwardenDriver({
     return stateFromProbe(normalized, 'bw', probe, data.serverUrl)
   }
 
-  async function rbwStatus(normalized, signal) {
+  async function rbwStatus(normalized, signal, generation = sessionGeneration) {
     if (rbwDetached) return viewOf(normalized, 'locked', { backend: 'rbw', code: 'BITWARDEN_RBW_DETACHED' })
     let raw
     try {
       raw = await runRbw(['status'], { signal })
     } catch (error) {
+      const stale = staleStatusView(normalized, 'rbw', generation)
+      if (stale) return stale
       const unavailable = error?.code === 'BITWARDEN_CLI_NOT_FOUND'
       return viewOf(normalized, unavailable ? 'unavailable' : 'error', { backend: 'rbw', code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
     }
+    const stale = staleStatusView(normalized, 'rbw', generation)
+    if (stale) return stale
     let probe = ''
     let reported
     const data = parseJson(raw)
@@ -413,14 +446,24 @@ export function createBitwardenDriver({
   async function status(config, options = {}) {
     const normalized = validateBitwardenConfig(config)
     if (disposed) return viewOf(normalized, 'unavailable', { code: 'BITWARDEN_DRIVER_DISPOSED' })
+    const generation = sessionGeneration
     let backend
     try {
       backend = await chooseBackend(normalized, options.signal)
     } catch (error) {
+      const stale = staleStatusView(normalized, null, generation)
+      if (stale) return stale
       return viewOf(normalized, 'error', { code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
     }
+    let stale = staleStatusView(normalized, backend, generation)
+    if (stale) return stale
     if (backend === null) return viewOf(normalized, 'unavailable', { code: 'BITWARDEN_CLI_NOT_FOUND' })
-    return backend === 'bw' ? bwStatus(normalized, options.signal) : rbwStatus(normalized, options.signal)
+    const view = backend === 'bw'
+      ? await bwStatus(normalized, options.signal, generation)
+      : await rbwStatus(normalized, options.signal, generation)
+    stale = staleStatusView(normalized, backend, generation)
+    if (stale) return stale
+    return view
   }
 
   function parsedRelevantRefs(refs) {
@@ -487,13 +530,15 @@ export function createBitwardenDriver({
       }
       return missing()
     }
-    if (parsed.field === 'totp') {
-      const value = login.totp !== undefined ? login.totp : item.totp
-      // A TOTP seed or otpauth URL is never a code; only a current 6-8 digit code is returned.
-      if (typeof value === 'string' && /^\d{6,8}$/.test(value.trim())) return { ok: true, value: value.trim() }
-      return missing()
-    }
+    // A stored totp field is a seed or otpauth URL for `bw`; the current code is
+    // always computed by totpFor() rather than echoed back from the item.
     return missing()
+  }
+
+  function directRbwTotp(item) {
+    if (typeof item.totp !== 'string') return undefined
+    const value = item.totp.trim()
+    return /^\d{6,8}$/.test(value) ? { ok: true, value } : undefined
   }
 
   async function totpFor(backend, item, signal) {
@@ -503,8 +548,10 @@ export function createBitwardenDriver({
         : await runRbw(['get', item.id, '--field', 'totp', '--raw'], { signal })
       const value = String(raw).trim()
       if (value === '') throw cliError('Bitwarden TOTP was not found.', 'BITWARDEN_FIELD_MISSING')
+      if (!/^\d{6,8}$/.test(value)) throw cliError('Bitwarden TOTP is invalid.', 'BITWARDEN_INVALID_TOTP')
       return { ok: true, value }
     } catch (error) {
+      if (error?.code === 'ABORT_ERR') throw error
       return { ok: false, error }
     }
   }
@@ -514,17 +561,24 @@ export function createBitwardenDriver({
     const parsed = parsedRelevantRefs(refs)
     if (parsed.length === 0) return new Map()
     if (disposed) throw cliError('Bitwarden driver is disposed.', 'BITWARDEN_DRIVER_DISPOSED')
+    const generation = sessionGeneration
     const view = await status(normalized, { signal })
+    if (!sessionIsCurrent(generation)) throw sessionChangedError()
     if (view.state !== 'ready') {
       const code = view.code ?? `BITWARDEN_${String(view.state).toUpperCase().replaceAll('-', '_')}`
       throw cliError(`Bitwarden is ${view.state}.`, code)
     }
     const backend = view.backend
     const items = await listItems(backend, signal)
+    if (!sessionIsCurrent(generation)) throw sessionChangedError()
     const results = new Map()
     for (const entry of parsed) {
+      const uuid = UUID_RE.test(entry.item)
+      const wantedId = uuid ? entry.item.toLowerCase() : null
       const matches = items.filter(item => item !== null && typeof item === 'object'
-        && (item.id === entry.item || item.name === entry.item))
+        && (item.name === entry.item || (uuid
+          ? typeof item.id === 'string' && item.id.toLowerCase() === wantedId
+          : item.id === entry.item)))
       if (matches.length === 0) {
         results.set(entry.reference, { ok: false, error: cliError('Bitwarden item was not found.', 'BITWARDEN_ITEM_NOT_FOUND') })
         continue
@@ -535,8 +589,12 @@ export function createBitwardenDriver({
       }
       const item = matches[0]
       if (entry.field === 'totp' && !entry.custom) {
-        const direct = pick(item, entry)
-        results.set(entry.reference, direct.ok ? direct : await totpFor(backend, item, signal))
+        let outcome = backend === 'rbw' ? directRbwTotp(item) : undefined
+        if (outcome === undefined) {
+          outcome = await totpFor(backend, item, signal)
+          if (!sessionIsCurrent(generation)) throw sessionChangedError()
+        }
+        results.set(entry.reference, outcome)
       } else {
         results.set(entry.reference, pick(item, entry))
       }
@@ -545,20 +603,25 @@ export function createBitwardenDriver({
   }
 
   function clearSession() {
+    sessionGeneration += 1
     memorySession = ''
     suppressEnvSession = true
   }
 
   async function unlock(config, masterPassword, options = {}) {
     const normalized = validateBitwardenConfig(config)
+    if (disposed) throw cliError('Bitwarden driver is disposed.', 'BITWARDEN_DRIVER_DISPOSED')
+    const generation = sessionGeneration
     const backend = await chooseBackend(normalized, options.signal)
+    if (!sessionIsCurrent(generation)) throw sessionChangedError()
     if (backend !== 'bw') throw cliError('Bitwarden unlock is only available with the bw backend.', 'BITWARDEN_UNLOCK_UNSUPPORTED')
     if (typeof masterPassword !== 'string' || masterPassword === '' || masterPassword.length > MAX_MASTER_PASSWORD_LENGTH) {
       throw cliError('A Bitwarden master password is required.', 'BITWARDEN_INVALID_MASTER_PASSWORD')
     }
     // Never hand the master password to a CLI configured for another server.
     if (normalized.serverUrl !== undefined) {
-      const probe = await bwStatus(normalized, options.signal)
+      const probe = await bwStatus(normalized, options.signal, generation)
+      if (!sessionIsCurrent(generation)) throw sessionChangedError()
       if (probe.state !== 'ready' && probe.state !== 'locked' && probe.state !== 'unauthenticated') return probe
     }
     let raw
@@ -568,8 +631,11 @@ export function createBitwardenDriver({
         extraEnv: { [MASTER_PASSWORD_ENV]: masterPassword },
       })
     } catch (error) {
+      if (!sessionIsCurrent(generation)) throw sessionChangedError()
       throw cliError('Bitwarden unlock failed.', error?.code === 'ABORT_ERR' ? 'ABORT_ERR' : 'BITWARDEN_UNLOCK_FAILED')
     }
+    if (!sessionIsCurrent(generation)) throw sessionChangedError()
+    if (options.signal?.aborted) throw abortError()
     const session = String(raw).trim()
     if (session === '' || session.includes('\n') || session.includes('\r')) {
       throw cliError('Bitwarden unlock failed.', 'BITWARDEN_UNLOCK_FAILED')
@@ -589,6 +655,7 @@ export function createBitwardenDriver({
   }
 
   function reset() {
+    sessionGeneration += 1
     selection = null
     memorySession = ''
     suppressEnvSession = false
@@ -597,6 +664,7 @@ export function createBitwardenDriver({
 
   function dispose() {
     disposed = true
+    sessionGeneration += 1
     memorySession = ''
     selection = null
     suppressEnvSession = false

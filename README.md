@@ -15,12 +15,19 @@ DS Bot's **Plugins** panel reads [`registry.json`](registry.json) from this repo
 
 *(DS Bot also ships four built-in replaceable browser backends out of the box: `builtin:readonly`, `builtin:refs`, `builtin:script`, and `builtin:task`.)*
 
+## Official plugin packages
+
+| Plugin | Kind | Category | Description |
+|---|---|---|---|
+| **Bitwarden Secrets** (`dsh:ds-bot-bitwarden-secrets`) | DSH bundle | `tools` | Official Bitwarden / Vaultwarden external secret provider plugin. Adds `bw://` secret references to Settings → Tools → Secrets and `request_secret`. Package source: `plugins/bitwarden-secrets/`. |
+
 ## Repository layout
 
 - `manifests/*.json`: One manifest file per listed plugin (one file per plugin avoids merge conflicts across community PRs).
 - `registry.json`: Generated index consumed by DS Bot's Plugins panel (do not edit by hand; run `npm run build`).
 - `schema/plugin.schema.json`: JSON Schema for manifest v1.
 - `scripts/build-registry.mjs`: Validator and deterministic `registry.json` generator.
+- `plugins/bitwarden-secrets/`: Source package for the official Bitwarden secret provider plugin (`dsh:ds-bot-bitwarden-secrets`).
 - `templates/basic-bot-plugin/`: Starter template for a general Bot plugin using `defineBotPlugin`.
 - `templates/browser-provider-plugin/`: Starter template for a replaceable browser plugin using `defineBrowserProvider`.
 

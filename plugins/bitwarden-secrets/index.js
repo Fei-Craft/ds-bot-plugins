@@ -35,7 +35,7 @@ export function createBitwardenPluginDescriptor() {
         throw new Error('This DS Bot host does not support secret provider plugins (ds-bot >= 0.4.13 is required).')
       }
       const dispose = host.registerSecretProvider(createBitwardenDriver())
-      return { dispose }
+      return { dispose: () => dispose?.() }
     },
   }
 }

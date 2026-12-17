@@ -15,12 +15,19 @@ DS Bot 的 **插件面板（Plugins）** 默认拉取本仓库的 [`registry.jso
 
 *（DS Bot 本体另内置 4 个可替换浏览器后端：`builtin:readonly`、`builtin:refs`、`builtin:script`、`builtin:task`。）*
 
+## 官方插件包
+
+| 插件 | 类型 | 分类 | 说明 |
+|---|---|---|---|
+| **Bitwarden 密钥源**（`dsh:ds-bot-bitwarden-secrets`） | DSH bundle | `tools` | DS Bot 官方 Bitwarden / Vaultwarden 外部密钥源插件。为 Settings → Tools → Secrets 与 `request_secret` 增加 `bw://` 密钥引用。包源码位于 `plugins/bitwarden-secrets/`。 |
+
 ## 仓库结构
 
 - `manifests/*.json`：每个收录插件独立一个清单文件，社区并发提 PR 零冲突。
 - `registry.json`：自动生成的机器可读索引（由 `npm run build` 生成，请勿手改）。
 - `schema/plugin.schema.json`：插件清单 v1 JSON Schema。
 - `scripts/build-registry.mjs`：零依赖校验与 `registry.json` 生成脚本。
+- `plugins/bitwarden-secrets/`：官方 Bitwarden 密钥源插件包源码（`dsh:ds-bot-bitwarden-secrets`）。
 - `templates/basic-bot-plugin/`：通用 Bot 插件模板（`defineBotPlugin`）。
 - `templates/browser-provider-plugin/`：可替换浏览器插件模板（`defineBrowserProvider`）。
 

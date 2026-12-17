@@ -4,14 +4,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { apply, createBitwardenPluginDescriptor } from '../index.js'
+import { findExecutable, launchOf } from '../bitwarden-cli.js'
 import { createBitwardenDriver, isBitwardenReference, parseBitwardenReference, validateBitwardenConfig } from '../bitwarden.js'
 
 const fresh = () => `bwval-${Math.random().toString(36).slice(2)}-${Date.now()}`
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for condition')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+}
 
 function writeFakeCli(dir, kind) {
   const statePath = join(dir, `${kind}-state.json`)
   const logPath = join(dir, `${kind}-calls.jsonl`)
   const jsPath = join(dir, `fake-${kind}.mjs`)
+  if (existsSync(logPath)) rmSync(logPath, { force: true })
   writeFileSync(statePath, JSON.stringify({
     status: 'unlocked',
     serverUrl: 'https://vault.example.com',
@@ -20,17 +30,20 @@ function writeFakeCli(dir, kind) {
     items: [],
     totp: {},
     hangMs: 0,
+    hangMsFor: {},
   }))
   writeFileSync(jsPath, `
 import { appendFileSync, readFileSync } from 'node:fs'
 
 const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, 'utf8'))
 const args = process.argv.slice(2)
+const cmd = args[0]
 appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, masterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD === state.masterPassword }) + '\\n')
 if (state.hangMs > 0) await new Promise(resolve => setTimeout(resolve, state.hangMs))
+const hang = state.hangMsFor?.[cmd] ?? 0
+if (hang > 0) await new Promise(resolve => setTimeout(resolve, hang))
 
 if (args.includes('--version')) { process.stdout.write('2026.1.0\\n'); process.exit(0) }
-const cmd = args[0]
 const isRbw = ${kind === 'rbw'}
 const flag = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined }
 const session = flag('--session') ?? process.env.BW_SESSION ?? ''
@@ -401,5 +414,202 @@ test('Bitwarden plugin mount checks host support, creates a fresh driver, and ex
   assert.notEqual(seen[0], seen[2], 'each mount creates a fresh driver')
   assert.equal(typeof second.dispose, 'function')
 
+  const noDisposer = descriptor.mount({ registerSecretProvider() {} })
+  assert.equal(typeof noDisposer.dispose, 'function')
+  assert.doesNotThrow(() => noDisposer.dispose())
+
   assert.throws(() => descriptor.mount({}), /does not support secret provider plugins/)
+})
+
+test('Bitwarden session generation discards late unlock, status and readBatch results', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-generation-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked', hangMsFor: { unlock: 300 } })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' } })
+  const unlocking = driver.unlock({ backend: 'bw' }, 'fake-master-pass')
+  await waitFor(() => fake.calls().some(call => call.args[0] === 'unlock'))
+  const locked = await driver.lock({ backend: 'bw' })
+  assert.equal(locked.state, 'locked')
+  await assert.rejects(() => unlocking, error => error.code === 'BITWARDEN_SESSION_CHANGED')
+  assert.equal((await driver.status({ backend: 'bw' })).state, 'locked')
+  driver.dispose()
+
+  const fakeDispose = writeFakeCli(dir, 'bw')
+  fakeDispose.setState({ status: 'locked', hangMsFor: { unlock: 250 } })
+  const disposedDriver = createBitwardenDriver({ bwBin: fakeDispose.bin, bwBinArgs: fakeDispose.binArgs, env: { BW_SESSION: '' } })
+  const lateUnlock = disposedDriver.unlock({ backend: 'bw' }, 'fake-master-pass')
+  await waitFor(() => fakeDispose.calls().some(call => call.args[0] === 'unlock'))
+  disposedDriver.dispose()
+  await assert.rejects(() => lateUnlock, error => error.code === 'BITWARDEN_DRIVER_DISPOSED')
+  assert.equal((await disposedDriver.status({ backend: 'bw' })).state, 'unavailable')
+
+  const fakeStatus = writeFakeCli(dir, 'bw')
+  const { items, totp } = bwItems()
+  fakeStatus.setState({ status: 'unlocked', items, totp, hangMsFor: { status: 250 } })
+  const statusDriver = createBitwardenDriver({ bwBin: fakeStatus.bin, bwBinArgs: fakeStatus.binArgs, env: { BW_SESSION: 'fake-session-key' } })
+  const statusPromise = statusDriver.status({ backend: 'bw' })
+  await waitFor(() => fakeStatus.calls().some(call => call.args[0] === 'status'))
+  statusDriver.clearSession()
+  const stale = await statusPromise
+  assert.equal(stale.state, 'locked')
+  assert.equal(stale.code, 'BITWARDEN_SESSION_CHANGED')
+
+  statusDriver.reset()
+  fakeStatus.setState({ hangMsFor: { list: 250 } })
+  const reading = statusDriver.readBatch({ backend: 'bw' }, ['bw://My%20Vault%20Item/username'])
+  await waitFor(() => fakeStatus.calls().some(call => call.args[0] === 'list'))
+  statusDriver.clearSession()
+  await assert.rejects(() => reading, error => error.code === 'BITWARDEN_SESSION_CHANGED')
+  statusDriver.dispose()
+})
+
+test('Bitwarden auto backend probe aborted does not cache a backend choice', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-abort-probe-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked', hangMsFor: { '--version': 300 } })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' } })
+  const controller = new AbortController()
+  const first = driver.status({ backend: 'auto' }, { signal: controller.signal })
+  await waitFor(() => fake.calls().some(call => call.args.includes('--version')))
+  controller.abort()
+  const aborted = await first
+  assert.equal(aborted.state, 'error')
+  assert.equal(aborted.code, 'ABORT_ERR')
+  const versionsBefore = fake.calls().filter(call => call.args.includes('--version')).length
+  fake.setState({ hangMsFor: {}, status: 'locked' })
+  const second = await driver.status({ backend: 'auto' })
+  assert.equal(second.backend, 'bw')
+  assert.equal(second.state, 'locked')
+  const versionsAfter = fake.calls().filter(call => call.args.includes('--version')).length
+  assert.equal(versionsAfter > versionsBefore, true, 'an aborted probe must not cache bw')
+  driver.dispose()
+})
+
+test('Bitwarden bw TOTP ignores numeric login.totp seeds and computes codes via CLI', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-totp-seed-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  const id = '11111111-1111-4111-8111-111111111111'
+  fake.setState({
+    status: 'unlocked',
+    items: [{ id, name: 'Seed Item', login: { username: 'u', totp: '12345678' } }],
+    totp: { [id]: '654321' },
+  })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: 'fake-session-key' } })
+  const out = await driver.readBatch({ backend: 'bw' }, ['bw://Seed%20Item/totp'])
+  assert.equal(out.get('bw://Seed%20Item/totp').value, '654321')
+  assert.equal(fake.calls().some(call => call.args[0] === 'get' && call.args[1] === 'totp'), true)
+  driver.dispose()
+})
+
+test('Bitwarden totpFor validates code format and propagates abort', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-totp-abort-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({
+    status: 'unlocked',
+    items: [
+      { id: 'id-invalid', name: 'Invalid', login: {} },
+      { id: 'id-slow', name: 'Slow', login: {} },
+    ],
+    totp: { 'id-invalid': 'not-a-code', 'id-slow': '654321' },
+  })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: 'fake-session-key' } })
+  const invalid = await driver.readBatch({ backend: 'bw' }, ['bw://Invalid/totp'])
+  assert.equal(invalid.get('bw://Invalid/totp').ok, false)
+  assert.equal(invalid.get('bw://Invalid/totp').error.code, 'BITWARDEN_INVALID_TOTP')
+
+  fake.setState({ hangMsFor: { get: 300 } })
+  const controller = new AbortController()
+  const reading = driver.readBatch({ backend: 'bw' }, ['bw://Slow/totp'], controller.signal)
+  await waitFor(() => fake.calls().some(call => call.args[0] === 'get' && call.args[2] === 'id-slow'))
+  controller.abort()
+  await assert.rejects(() => reading, error => error.code === 'ABORT_ERR')
+  driver.dispose()
+})
+
+test('Bitwarden UUID references match item ids case-insensitively while names stay exact', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-uuid-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  const id = 'ABCDEF12-3456-4789-8ABC-DEF012345678'
+  fake.setState({
+    status: 'unlocked',
+    items: [{ id, name: 'Exact Name', login: { username: 'uuid-user' } }],
+  })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: 'fake-session-key' } })
+  const lowerRef = `bw://${id.toLowerCase()}/username`
+  const out = await driver.readBatch({ backend: 'bw' }, [lowerRef, 'bw://exact%20name/username', 'bw://Exact%20Name/username'])
+  assert.equal(out.get(lowerRef).value, 'uuid-user')
+  assert.equal(out.get('bw://exact%20name/username').error.code, 'BITWARDEN_ITEM_NOT_FOUND')
+  assert.equal(out.get('bw://Exact%20Name/username').value, 'uuid-user')
+  driver.dispose()
+})
+
+test('Bitwarden CLI lookup and launch respect injected env and only unwrap Node shims', () => {
+  const env = { Path: '  "C:\\Tools" ; C:\\Other  ', PATHEXT: '.CMD;.EXE', ComSpec: 'C:\\Windows\\System32\\cmd.exe' }
+  const seen = []
+  const found = findExecutable('bw', {
+    platform: 'win32',
+    env,
+    isFile: path => { seen.push(path); return path === 'C:\\Tools\\bw.cmd' },
+  })
+  assert.equal(found, 'C:\\Tools\\bw.cmd')
+  assert.equal(seen.includes('C:\\Tools\\bw.cmd'), true)
+
+  const shimPath = 'C:\\Tools\\bw.cmd'
+  const shim = '@echo off\r\nSET "_prog=node"\r\n"%_prog%"  "%~dp0\\cli.js" %*\r\n'
+  const findCalls = []
+  const launch = launchOf(shimPath, ['status'], {
+    platform: 'win32',
+    env,
+    readFile: () => shim,
+    exists: path => path === 'C:\\Tools\\cli.js',
+    find: (name, options) => { findCalls.push([name, options?.env]); return 'C:\\Node\\node.exe' },
+  })
+  assert.equal(launch.file, 'C:\\Node\\node.exe')
+  assert.deepEqual(launch.args, ['C:\\Tools\\cli.js', 'status'])
+  assert.deepEqual(findCalls, [['node', env]])
+
+  const customPath = 'C:\\Tools\\custom.cmd'
+  const custom = '@echo off\r\n"C:\\Program Files\\MyTool.exe" "C:\\Some Dir\\arg.txt" %*\r\n'
+  const fallback = launchOf(customPath, ['status'], {
+    platform: 'win32',
+    env,
+    readFile: () => custom,
+    exists: path => path === customPath,
+    find: () => 'C:\\Node\\node.exe',
+  })
+  assert.equal(fallback.file, env.ComSpec)
+  assert.deepEqual(fallback.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.match(fallback.args[3], /custom\.cmd/)
+
+  assert.throws(() => launchOf('C:\\Missing\\bw.cmd', [], {
+    platform: 'win32',
+    env,
+    readFile: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) },
+    exists: () => false,
+  }), error => error.code === 'BITWARDEN_CLI_NOT_FOUND')
+})
+
+test('Bitwarden driver resolves the CLI through the merged injected env on Windows', { skip: process.platform !== 'win32' }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-env-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  writeFileSync(join(dir, 'bw.cmd'), `@echo off\r\n"${process.execPath}" "${fake.binArgs[0]}" %*\r\n`)
+  fake.setState({ status: 'locked' })
+  const driver = createBitwardenDriver({ bwBin: 'bw', env: { PATH: dir, BW_SESSION: '' } })
+  const view = await driver.status({ backend: 'bw' })
+  assert.equal(view.state, 'locked')
+  assert.equal(fake.calls().some(call => call.args[0] === 'status'), true)
+  driver.dispose()
+
+  const missingDriver = createBitwardenDriver({ bwBin: join(dir, 'missing.cmd'), env: { BW_SESSION: '' } })
+  const missing = await missingDriver.status({ backend: 'bw' })
+  assert.equal(missing.state, 'unavailable')
+  assert.equal(missing.code, 'BITWARDEN_CLI_NOT_FOUND')
+  missingDriver.dispose()
 })

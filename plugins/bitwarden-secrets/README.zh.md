@@ -28,7 +28,7 @@ DS Bot 官方 Bitwarden / Vaultwarden 外部密钥源插件。它为 Settings �
 
 ## 安全
 
-CLI 会话只保存在内存中。主密码仅在本地受信任窗口输入，解锁尝试后立即清空。
+CLI 会话只保存在内存中。会采用环境中已有的 `BW_SESSION` 环境变量。主密码仅在本地受信任窗口输入，解锁尝试后立即清空。`rbw` 的锁定仅解除本插件的会话（detach），不会锁定外部 `rbw` daemon。
 
 ## 测试
 

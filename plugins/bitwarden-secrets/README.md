@@ -28,7 +28,7 @@ Install `ds-bot-bitwarden-secrets` from the DS Bot official plugin registry, or 
 
 ## Security
 
-The CLI session lives only in memory. The master password is accepted only in the local trusted window and is cleared immediately after the unlock attempt.
+The CLI session lives only in memory. An existing `BW_SESSION` environment variable is used when present. The master password is accepted only in the local trusted window and is cleared immediately after the unlock attempt. Locking with `rbw` only detaches this plugin's session; it never locks the external `rbw` daemon.
 
 ## Tests
 
