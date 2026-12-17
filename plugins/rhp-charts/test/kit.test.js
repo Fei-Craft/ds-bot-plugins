@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { changedProps, chartThemeFrom, copy } from '../ui/kit.js'
+import { changedProps, chartThemeFrom, copy, loadRhp } from '../ui/kit.js'
 import { barsAt, sparksAt } from '../ui/sample-data.js'
 
 test('copy keeps the app\'s own objects out of a chart', () => {
@@ -12,6 +12,32 @@ test('copy keeps the app\'s own objects out of a chart', () => {
   assert.notEqual(copied[0].points, rows[0].points)
   const date = new Date(0)
   assert.equal(copy({ at: date }).at, date, 'anything that is not plain data is passed as it is')
+})
+
+test('copy keeps a __proto__ key from changing what the copy inherits from', () => {
+  const parsed = JSON.parse('{"__proto__":{"polluted":true},"rows":[1]}')
+  const copied = copy(parsed)
+  assert.equal(Object.getPrototypeOf(copied), Object.prototype)
+  assert.ok(Object.prototype.hasOwnProperty.call(copied, '__proto__'))
+  assert.deepEqual(copied.__proto__, { polluted: true })
+  assert.equal({}.polluted, undefined, 'nothing may reach Object.prototype')
+})
+
+test('copy keeps a null prototype', () => {
+  const source = Object.assign(Object.create(null), { a: 1, nested: { b: 2 } })
+  const copied = copy(source)
+  assert.equal(Object.getPrototypeOf(copied), null)
+  assert.equal(copied.a, 1)
+  assert.notEqual(copied.nested, source.nested)
+})
+
+test('loadRhp tries again after a failed load', async () => {
+  let calls = 0
+  const failing = () => { calls += 1; return Promise.reject(new Error('offline')) }
+  await assert.rejects(loadRhp(failing), /offline/)
+  await assert.rejects(loadRhp(failing), /offline/)
+  assert.equal(calls, 2, 'a failed load is not kept')
+  assert.deepEqual(await loadRhp(() => Promise.resolve({ ready: true })), { ready: true })
 })
 
 test('changedProps hands a drawn chart only what is a new value', () => {

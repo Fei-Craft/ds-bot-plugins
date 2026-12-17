@@ -7,9 +7,18 @@
 
 let loading = null
 
-/** The vendored rhp runtime (rhp, Solid and Solid's hyperscript), loaded on first use. */
-export function loadRhp() {
-  loading ??= import('./vendor/rhp.js')
+/**
+ * The vendored rhp runtime (rhp, Solid and Solid's hyperscript), loaded on first use.
+ * A failed load is not kept, so the next call tries again. `importRuntime` is the module loader:
+ * it defaults to the vendored file, and a host or a test can hand in another one.
+ */
+export function loadRhp(importRuntime = () => import('./vendor/rhp.js')) {
+  if (loading === null) {
+    loading = Promise.resolve().then(importRuntime).catch((error) => {
+      loading = null
+      throw error
+    })
+  }
   return loading
 }
 
@@ -19,8 +28,12 @@ export function copy(value) {
   if (value === null || typeof value !== 'object') return value
   const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null) return value
-  const out = {}
-  for (const key of Object.keys(value)) out[key] = copy(value[key])
+  const out = proto === null ? Object.create(null) : {}
+  for (const key of Object.keys(value)) {
+    // A plain assignment would let a `__proto__` key run the prototype setter and change what the
+    // copy inherits from; an own data property keeps the key and leaves the prototype alone.
+    Object.defineProperty(out, key, { value: copy(value[key]), enumerable: true, writable: true, configurable: true })
+  }
   return out
 }
 
@@ -33,6 +46,28 @@ export function changedProps(before, after) {
     if (from[key] !== to[key]) changed[key] = to[key]
   }
   return changed
+}
+
+/**
+ * A chart another side app defines without importing the runtime:
+ * `defineChart((rhp) => (props) => …)`. The factory runs once per runtime, the first time the
+ * chart is drawn, and `ChartHost` loads the runtime for it.
+ */
+export function defineChart(factory) {
+  const built = new WeakMap()
+  return {
+    factory,
+    build(rhp) {
+      if (!built.has(rhp)) built.set(rhp, factory(rhp))
+      return built.get(rhp)
+    },
+  }
+}
+
+function chartFunction(chart, rhp) {
+  if (typeof chart === 'function') return chart
+  if (chart && typeof chart.build === 'function') return chart.build(rhp)
+  throw new TypeError('rhp-charts: a chart is a function of props, or one made by defineChart()')
 }
 
 const THEME_TOKENS = {
@@ -80,12 +115,14 @@ export function watchTheme(listener) {
 }
 
 /**
- * Draws `chart` (a function of props, written with the vendored runtime) into `element`.
- * Returns `set(next)`, which hands the chart the props that changed, and `dispose()`.
+ * Draws `chart` into `element`. A chart is a function of props, `(props, rhp) => element`, or one
+ * made by `defineChart()`. Returns `set(next)`, which hands the chart the props that changed,
+ * and `dispose()`.
  */
 export function mountChart(rhp, chart, element, props = {}) {
+  const draw = chartFunction(chart, rhp)
   const [state, setState] = rhp.createStore(copy(props))
-  const dispose = rhp.render(() => chart(state), element)
+  const dispose = rhp.render(() => draw(state, rhp), element)
   return {
     set(next) {
       setState(rhp.reconcile({ ...rhp.unwrap(state), ...copy(next) }))
@@ -96,8 +133,9 @@ export function mountChart(rhp, chart, element, props = {}) {
 
 /**
  * A React component that draws one chart and keeps it in step with its props and the host theme.
- * `chart` is a function defined at the top level of a module; every other prop goes to the chart,
- * except `className` and `style`, which go on the element the chart is drawn into.
+ * `chart` is a chart function or a `defineChart()` chart, defined at the top level of a module;
+ * every other prop goes to the chart, except `className` and `style`, which go on the element the
+ * chart is drawn into.
  */
 export function createChartHost(React) {
   const { createElement, useEffect, useLayoutEffect, useRef, useState } = React
@@ -150,6 +188,7 @@ export function createChartHost(React) {
 export function createChartKit(React) {
   return {
     loadRhp,
+    defineChart,
     mountChart,
     readChartTheme,
     watchTheme,

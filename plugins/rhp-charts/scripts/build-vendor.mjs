@@ -7,21 +7,28 @@
 // The bundle is rhp's browser build with the Solid runtime it needs and Solid's hyperscript. rhp's
 // own standalone module is not used: its `html` tagged template compiles templates with
 // `new Function`, and DS Bot's renderer runs under `script-src 'self'`, which refuses that.
+// The versions in the banner are read from the packages that are installed, so the file cannot
+// claim a version it was not built from.
 import { createRequire } from 'node:module'
-import { mkdirSync, statSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PLUGIN = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = join(PLUGIN, 'ui', 'vendor', 'rhp.js')
 
-const RHP_VERSION = '2.2.0'
-const SOLID_VERSION = '1.9.15'
-const ESBUILD_VERSION = '0.28.2'
-
 const args = process.argv.slice(2)
 const at = args.indexOf('--deps')
 const deps = resolve(at >= 0 ? args[at + 1] : PLUGIN)
+
+function installedVersion(name) {
+  const file = join(deps, 'node_modules', ...name.split('/'), 'package.json')
+  return JSON.parse(readFileSync(file, 'utf8')).version
+}
+
+const RHP_VERSION = installedVersion('@bezda/rhp')
+const SOLID_VERSION = installedVersion('solid-js')
+const ESBUILD_VERSION = installedVersion('esbuild')
 const esbuild = createRequire(join(deps, 'package.json'))('esbuild')
 
 const ENTRY = `
