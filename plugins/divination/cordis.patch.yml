@@ -1,0 +1,4 @@
+- insert:
+    - id: divination
+      name: ds-bot-plugin-divination
+      config: {}
