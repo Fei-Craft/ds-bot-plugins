@@ -1,0 +1,31 @@
+{
+  "name": "ds-bot-bitwarden-secrets",
+  "version": "0.1.0",
+  "description": "Official Bitwarden / Vaultwarden external secret provider plugin for DS Bot",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "bitwarden.js",
+    "bitwarden-cli.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md"
+  ],
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "node --test test/bitwarden.test.js"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "ds-bot": ">=0.4.13"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
