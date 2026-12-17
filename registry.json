@@ -71,6 +71,35 @@
           "description": "官方 Playwright MCP 服务（@playwright/mcp），在独立外部浏览器窗口运行，不显示在 DS Bot 侧边栏。"
         }
       }
+    },
+    {
+      "id": "dsh:ds-bot-plugin-divination",
+      "name": "Divination (灵签易占)",
+      "description": "Chinese divination as a DS Bot sidebar app: cast by time, numbers, coins or day with Meihua Yishu, read the verdict with body/use relations and the full hexagram, browse all 64 hexagrams and the sexagenary calendar. Runs entirely in the sidebar with no network access and no host data.",
+      "author": "weekbin (upstream) · klarkxy (adaptation)",
+      "category": "other",
+      "kind": "dsh",
+      "version": "0.1.0",
+      "featured": false,
+      "verified": false,
+      "tags": [
+        "divination",
+        "iching",
+        "sidebar",
+        "offline"
+      ],
+      "homepage": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-plugin-divination",
+        "spec": "github:Fei-Craft/ds-bot-plugins#17dfeaced267ba5d0f29d8da629f4d108128ded2&path:plugins/divination"
+      },
+      "locales": {
+        "zh": {
+          "name": "灵签易占",
+          "description": "梅花易数起卦与解卦的侧边栏应用：时间、数字、铜钱、每日一卦四种起法，体用生克断卦，六十四卦全文与干支历法。全部在侧边栏内推演，不联网、不读宿主数据。"
+        }
+      }
     }
   ]
 }
