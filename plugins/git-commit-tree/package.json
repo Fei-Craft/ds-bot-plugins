@@ -1,0 +1,26 @@
+{
+  "name": "ds-bot-plugin-git-commit-tree",
+  "version": "0.1.0",
+  "description": "Git Commit Tree side panel: the commit graph of the folder a session works in.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "files": [
+    "cordis.patch.yml",
+    "ui",
+    "licenses",
+    "NOTICE.md",
+    "README.md",
+    "README.zh.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "entry": "./ui/index.js",
+      "name": "Git 提交树"
+    }
+  }
+}

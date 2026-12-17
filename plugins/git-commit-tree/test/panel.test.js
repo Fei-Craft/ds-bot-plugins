@@ -1,0 +1,384 @@
+// The side app's contract with the host, exercised without a browser: a stub
+// context and a minimal hook runtime stand in for the desktop renderer, and a fake
+// api/bot route stands in for the host's read-only git endpoints.
+
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+
+import { apply } from '../ui/index.js'
+
+/** Just enough React for synchronous render passes with re-renders. */
+function createReact() {
+  const instances = new Map()
+  let current = null
+
+  const createElement = (type, props, ...children) => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
+  })
+
+  const slot = () => {
+    const index = current.cursor
+    current.cursor += 1
+    return index
+  }
+
+  const useState = (init) => {
+    const instance = current
+    const index = slot()
+    if (instance.hooks[index] === undefined) {
+      instance.hooks[index] = { value: typeof init === 'function' ? init() : init }
+    }
+    const entry = instance.hooks[index]
+    const set = (next) => {
+      entry.value = typeof next === 'function' ? next(entry.value) : next
+      instance.dirty = true
+    }
+    return [entry.value, set]
+  }
+
+  const useRef = (init) => {
+    const index = slot()
+    if (current.hooks[index] === undefined) current.hooks[index] = { current: init }
+    return current.hooks[index]
+  }
+
+  const useMemo = (fn, deps) => {
+    const index = slot()
+    const prev = current.hooks[index]
+    if (prev && deps && prev.deps && prev.deps.length === deps.length && prev.deps.every((d, i) => d === deps[i])) {
+      return prev.value
+    }
+    const value = fn()
+    current.hooks[index] = { value, deps }
+    return value
+  }
+
+  const useEffect = (fn, deps) => {
+    const index = slot()
+    const prev = current.hooks[index]
+    const same = prev && deps && prev.deps && prev.deps.length === deps.length && prev.deps.every((d, i) => d === deps[i])
+    if (same) return
+    if (prev && typeof prev.cleanup === 'function') prev.cleanup()
+    const cleanup = fn()
+    current.hooks[index] = { deps, cleanup: typeof cleanup === 'function' ? cleanup : undefined }
+  }
+
+  // Memoised like the real hook: a callback whose deps did not change keeps its
+  // identity, otherwise every effect that depends on it would re-run each render.
+  const useCallback = (fn, deps) => {
+    const index = slot()
+    const prev = current.hooks[index]
+    if (prev && deps && prev.deps && prev.deps.length === deps.length && prev.deps.every((d, i) => d === deps[i])) {
+      return prev.value
+    }
+    current.hooks[index] = { value: fn, deps }
+    return fn
+  }
+
+  const walk = (node, path) => {
+    if (typeof node === 'string' || typeof node === 'number') return node
+    if (!node || typeof node !== 'object') return null
+    if (typeof node.type === 'function') {
+      const key = `${path}/${node.type.name || 'anon'}`
+      let instance = instances.get(key)
+      if (!instance) {
+        instance = { hooks: [], cursor: 0, dirty: false }
+        instances.set(key, instance)
+      }
+      const previous = current
+      current = instance
+      instance.cursor = 0
+      instance.dirty = false
+      const rendered = node.type(node.props)
+      current = previous
+      return walk(rendered, key)
+    }
+    return { ...node, children: node.children.map((child, index) => walk(child, `${path}/${index}`)) }
+  }
+
+  const render = (element) => {
+    let tree = walk(element, 'root')
+    for (let pass = 0; pass < 5; pass += 1) {
+      if (![...instances.values()].some(instance => instance.dirty)) break
+      tree = walk(element, 'root')
+    }
+    return tree
+  }
+
+  const unmount = () => {
+    for (const instance of instances.values()) {
+      for (const entry of instance.hooks) {
+        if (entry && typeof entry.cleanup === 'function') entry.cleanup()
+      }
+    }
+    instances.clear()
+  }
+
+  return { createElement, useState, useRef, useMemo, useEffect, useCallback, render, unmount }
+}
+
+const textOf = (node) => {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  return node.children.map(textOf).join(' ')
+}
+
+const findAll = (node, predicate, found = []) => {
+  if (!node || typeof node !== 'object') return found
+  if (predicate(node)) found.push(node)
+  for (const child of node.children) findAll(child, predicate, found)
+  return found
+}
+
+const byClass = name => node => node.props?.className === name
+const hasClass = name => node => typeof node.props?.className === 'string' && node.props.className.split(' ').includes(name)
+
+const flush = async () => {
+  for (let round = 0; round < 4; round += 1) await new Promise(resolve => setTimeout(resolve, 0))
+}
+
+// Each pass renders, lets the host answers land, and renders again: the repo read
+// has to finish before the log read starts, and the log read before the rows draw.
+const settle = async (pane) => {
+  for (let round = 0; round < 3; round += 1) {
+    pane.rerender()
+    await flush()
+  }
+  return pane.rerender()
+}
+
+const REPO = {
+  root: 'C:/work/repo',
+  head: { sha: 'c1', short: 'c1', branch: 'main' },
+  counts: { commits: 12, branches: 2, remotes: 1, tags: 1, changed: 1 },
+  branches: [
+    { name: 'main', upstream: 'origin/main', current: true },
+    { name: 'feat/x', upstream: '', current: false },
+  ],
+  remotes: [{ name: 'origin/main', short: 'c1' }],
+  tags: ['v1.0'],
+  status: { clean: false, entries: [{ code: ' M', path: 'src/a.js' }] },
+}
+
+const COMMITS = [
+  {
+    sha: 'c1', short: 'c1', parents: ['c0'], authorName: 'Ann', authorEmail: 'ann@example.com',
+    date: '2026-12-18T10:00:00+08:00', subject: 'feat: first',
+    refs: { head: true, branches: ['main'], remotes: [], tags: ['v1.0'] },
+  },
+  {
+    sha: 'c0', short: 'c0', parents: [], authorName: 'Bo', authorEmail: 'bo@example.com',
+    date: '2026-12-17T09:00:00+08:00', subject: 'chore: root',
+    refs: { head: false, branches: [], remotes: [], tags: [] },
+  },
+]
+
+const DETAIL = {
+  sha: 'c1', short: 'c1', parents: ['c0'],
+  authorName: 'Ann', authorEmail: 'ann@example.com', authorDate: '2026-12-18T10:00:00+08:00',
+  committerName: 'Ann', committerEmail: 'ann@example.com', committerDate: '2026-12-18T10:05:00+08:00',
+  subject: 'feat: first', body: 'A longer body.',
+  files: [
+    { path: 'src/a.js', added: 3, deleted: 1, binary: false },
+    { path: 'docs/logo.png', added: null, deleted: null, binary: true },
+  ],
+  stats: { files: 2, insertions: 3, deletions: 1 },
+  branches: ['main'], tags: ['v1.0'],
+}
+
+let storage
+let originals
+
+before(() => {
+  storage = new Map()
+  globalThis.localStorage = {
+    getItem: key => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => { storage.set(key, String(value)) },
+  }
+  originals = {
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
+    fetch: globalThis.fetch,
+  }
+})
+
+after(() => {
+  globalThis.setInterval = originals.setInterval
+  globalThis.clearInterval = originals.clearInterval
+  globalThis.fetch = originals.fetch
+  delete globalThis.localStorage
+})
+
+function mount(props, answers = {}) {
+  const calls = []
+  // The panel talks to the host through its real api/bot helper, so the fake
+  // host is a fetch that answers the channel envelope.
+  globalThis.fetch = async (route, init) => {
+    const { endpoint, payload } = JSON.parse(init.body)
+    calls.push({ endpoint, payload })
+    const answer = answers[endpoint]
+    if (answer instanceof Error) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: false, error: { message: answer.message, code: answer.code ?? 'bot/refused' } }),
+      }
+    }
+    const value = typeof answer === 'function' ? await answer(payload) : answer
+    return { ok: true, status: 200, json: async () => ({ ok: true, value }) }
+  }
+  const React = createReact()
+  const styles = []
+  const registered = []
+  const services = new Map([['react', React]])
+  apply({
+    get: name => services.get(name),
+    has: name => services.has(name),
+    style: css => { styles.push(css) },
+    slots: {
+      inject: (name, factory) => { registered.push({ name, entry: factory() }); return () => {} },
+      register: (spec, component) => { registered.push({ spec, component }); return () => {} },
+    },
+  })
+  const slot = registered.find(entry => entry.spec)
+  assert.ok(slot, 'exactly one sidebar tab is registered')
+  const element = React.createElement(slot.component, props)
+  return {
+    calls,
+    spec: slot.spec,
+    styles,
+    tree: React.render(element),
+    rerender: () => React.render(element),
+    unmount: React.unmount,
+  }
+}const answers = () => ({
+  'git-repo': REPO,
+  'git-log': payload => ({
+    root: REPO.root,
+    ref: payload.ref,
+    limit: payload.limit,
+    offset: payload.offset,
+    hasMore: false,
+    commits: COMMITS,
+  }),
+  'git-commit': DETAIL,
+})
+
+test('apply registers one sidebar tab with a label, an icon and a width range', () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  const { spec, styles } = pane
+  assert.equal(spec.name, 'sidebar.right.pane.tab')
+  assert.equal(spec.meta.label, 'Git 提交树')
+  assert.equal(spec.meta.teamOnly, false)
+  assert.ok(spec.meta.width.min >= 240, 'the host ignores a minimum below 240')
+  assert.ok(spec.meta.width.initial >= spec.meta.width.min)
+  assert.ok(spec.meta.width.max >= spec.meta.width.initial)
+  assert.equal(spec.meta.icon({ size: 16 }).type, 'svg')
+  assert.equal(styles.length, 1)
+  assert.ok(styles[0].includes('.gct-root'), 'the panel styles are mounted once')
+  pane.unmount()
+})
+
+test('the pane reads the repository, then the first page of commits', async () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  const tree = await settle(pane)
+
+  assert.deepEqual(pane.calls.map(entry => entry.endpoint), ['git-repo', 'git-log'])
+  assert.equal(pane.calls[0].payload.sessionId, 's1')
+  assert.equal(pane.calls[1].payload.ref, 'all')
+  assert.equal(pane.calls[1].payload.limit, 200)
+  assert.equal(pane.calls[1].payload.offset, 0)
+
+  assert.ok(findAll(tree, byClass('gct-root'))[0], 'the pane has a root')
+  assert.equal(textOf(findAll(tree, byClass('gct-root-line'))[0]), REPO.root)
+  assert.equal(findAll(tree, byClass('gct-stat')).length, 4)
+  assert.ok(textOf(findAll(tree, byClass('gct-stats'))[0]).includes('12'))
+
+  const rows = findAll(tree, node => node.props?.role === 'option')
+  assert.equal(rows.length, 2)
+  assert.ok(textOf(rows[0]).includes('feat: first'))
+  assert.ok(findAll(tree, hasClass('gct-path')).length > 0, 'the lane canvas has paths')
+  assert.equal(findAll(tree, hasClass('gct-dot')).length, 2, 'one dot per commit')
+  assert.ok(textOf(tree).includes('选择一条提交查看详情'), 'no commit is selected yet')
+  pane.unmount()
+})
+
+test('selecting a row loads the commit detail and shows its files', async () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  const settled = await settle(pane)
+  findAll(settled, node => node.props?.role === 'option')[0].props.onClick({})
+  const tree = await settle(pane)
+
+  const commitCall = pane.calls.find(entry => entry.endpoint === 'git-commit')
+  assert.ok(commitCall, 'the host is asked for the commit')
+  assert.equal(commitCall.payload.sha, 'c1')
+  assert.ok(textOf(tree).includes('A longer body.'))
+  assert.equal(findAll(tree, byClass('gct-files-path')).length, 2)
+  assert.ok(textOf(findAll(tree, byClass('gct-detail'))[0]).includes('二进制'))
+  pane.unmount()
+})
+
+test('applying a search and an author filter re-reads the log', async () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  const settled = await settle(pane)
+  const inputs = findAll(settled, byClass('gct-input'))
+  inputs[0].props.onChange({ target: { value: 'fix' } })
+  inputs[1].props.onChange({ target: { value: 'Ann' } })
+  findAll(pane.rerender(), byClass('gct-filters'))[0].props.onSubmit({ preventDefault() {} })
+  await settle(pane)
+
+  const logCalls = pane.calls.filter(entry => entry.endpoint === 'git-log')
+  assert.equal(logCalls.length, 2)
+  assert.equal(logCalls[1].payload.q, 'fix')
+  assert.equal(logCalls[1].payload.author, 'Ann')
+  pane.unmount()
+})
+
+test('a repository the host refuses shows the reason and a retry', async () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': Object.assign(new Error('Not a Git repository'), { code: 'bot/not-found' }),
+  })
+  const tree = await settle(pane)
+  assert.equal(findAll(tree, byClass('gct-root'))[0].props['data-state'], 'error')
+  assert.ok(textOf(tree).includes('Not a Git repository'))
+  assert.equal(findAll(tree, byClass('gct-rows')).length, 0, 'no list is drawn without a repository')
+  pane.unmount()
+})
+
+test('filters and the refresh interval round-trip through the namespaced storage key', async () => {
+  storage.clear()
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  const settled = await settle(pane)
+  findAll(settled, byClass('gct-input'))[0].props.onChange({ target: { value: 'fix' } })
+  findAll(pane.rerender(), byClass('gct-filters'))[0].props.onSubmit({ preventDefault() {} })
+  await settle(pane)
+
+  const saved = JSON.parse(storage.get('ds-bot-plugin-git-commit-tree:prefs'))
+  assert.equal(saved.q, 'fix')
+  assert.equal(saved.ref, 'all')
+  assert.equal(saved.interval, 0)
+  pane.unmount()
+})
+
+test('the auto refresh interval runs only while the pane is visible and active', async () => {
+  const timers = []
+  globalThis.setInterval = (fn, ms) => { const timer = { fn, ms, cleared: false }; timers.push(timer); return timer }
+  globalThis.clearInterval = (timer) => { if (timer) timer.cleared = true }
+  storage.set('ds-bot-plugin-git-commit-tree:prefs', JSON.stringify({ ref: 'all', q: '', author: '', interval: 30 }))
+
+  const hidden = mount({ sessionId: 's1', visible: false, active: false }, answers())
+  await settle(hidden)
+  assert.equal(timers.filter(timer => !timer.cleared).length, 0, 'a hidden pane schedules no interval')
+  hidden.unmount()
+
+  const shown = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  await settle(shown)
+  const live = timers.filter(timer => !timer.cleared)
+  assert.equal(live.length, 1)
+  assert.equal(live[0].ms, 30000)
+  shown.unmount()
+  assert.equal(timers.filter(timer => !timer.cleared).length, 0, 'unmounting clears the interval')
+  storage.clear()
+})
