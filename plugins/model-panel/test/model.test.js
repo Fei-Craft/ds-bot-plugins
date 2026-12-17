@@ -82,6 +82,34 @@ test('a hand-declared route and a route without a catalog stay read-only', () =>
   assert.equal(normalizeRoute(provider(), detail({ served: [{ id: 'a/one' }] })).reason, 'no-catalog')
 })
 
+test('a catalog route stored as an empty list serves its catalog again', () => {
+  const route = normalizeRoute(provider(), detail({
+    user: [],
+    served: [{ id: 'a/one', ref: 'openrouter/a/one', name: 'One' }, { id: 'b/two', ref: 'openrouter/b/two', name: 'Two' }],
+    installed: [{ id: 'a/one' }, { id: 'b/two' }],
+  }))
+  assert.equal(route.explicit, null)
+  assert.equal(route.editable, true)
+  assert.deepEqual(route.rows.map(row => [row.id, row.enabled]), [['a/one', true], ['b/two', true]])
+})
+
+test('a stored list without a usable id does not lock a catalog route', () => {
+  const route = normalizeRoute(provider(), detail({
+    user: [{ name: 'no id' }, '   '],
+    served: [{ id: 'a/one' }],
+    installed: [{ id: 'a/one' }],
+  }))
+  assert.equal(route.explicit, null)
+  assert.deepEqual(route.rows.map(row => [row.id, row.enabled]), [['a/one', true]])
+})
+
+test('a hand-declared route keeps the list it stores', () => {
+  const route = normalizeRoute(provider(), detail({ user: [], served: [] }, { declared: true }))
+  assert.deepEqual(route.explicit, [])
+  assert.equal(route.rows.length, 0)
+  assert.equal(route.reason, 'declared')
+})
+
 test('a route whose detail failed shows without models', () => {
   const route = failedRoute(provider(), new Error('boom'))
   assert.equal(route.rows.length, 0)

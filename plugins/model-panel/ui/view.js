@@ -54,17 +54,27 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
     const [status, setStatus] = useState(null)
     const [undo, setUndo] = useState(null)
     const alive = useRef(true)
+    const loadSeq = useRef(0)
 
     useEffect(() => {
       alive.current = true
       return () => { alive.current = false }
     }, [])
 
+    // Every load takes the next number, and a write takes one too, so a read still in
+    // flight can no longer land after it with what it saw before the write.
+    const supersede = useCallback(() => {
+      loadSeq.current += 1
+      setRefreshing(false)
+    }, [])
+
     const load = useCallback(async ({ silent = false } = {}) => {
+      const seq = ++loadSeq.current
+      const current = () => alive.current && seq === loadSeq.current
       if (!silent) setRefreshing(true)
       try {
         const providersView = await call('providers', {})
-        if (!alive.current) return
+        if (!current()) return
         if (providersView?.available === false) {
           setSnap({ phase: 'ok', available: false, routes: [], state: null, usage: null, lastUpdated: now() })
           return
@@ -77,7 +87,7 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
           call('state', {}).catch(() => null),
           call('usage', { timeZone }).catch(() => null),
         ])
-        if (!alive.current) return
+        if (!current()) return
         setSnap({
           phase: 'ok',
           available: true,
@@ -87,11 +97,11 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
           lastUpdated: now(),
         })
       } catch (error) {
-        if (!alive.current) return
+        if (!current()) return
         setSnap(prev => (prev.phase === 'ok' ? prev : { phase: 'error', message: text(error) }))
         setStatus({ tone: 'error', text: text(error) })
       } finally {
-        if (alive.current) setRefreshing(false)
+        if (current()) setRefreshing(false)
       }
     }, [call, timeZone, now])
 
@@ -105,6 +115,7 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
         setStatus({ tone: 'error', text: planReason(plan) })
         return
       }
+      supersede()
       setBusy(route.id)
       try {
         const body = { provider: route.id, patch: { models: plan.models } }
@@ -121,10 +132,11 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
       } finally {
         if (alive.current) setBusy('')
       }
-    }, [call, load])
+    }, [call, load, supersede])
 
     const revert = useCallback(async () => {
       if (undo === null) return
+      supersede()
       setBusy(undo.id)
       try {
         const detail = await call('provider-detail', { provider: undo.id })
@@ -150,7 +162,7 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
       } finally {
         if (alive.current) setBusy('')
       }
-    }, [undo, call, load])
+    }, [undo, call, load, supersede])
 
     const bots = useMemo(() => botsByRef(snap.state), [snap.state])
     const usage = useMemo(
@@ -271,7 +283,7 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
         h('div', { className: 'dmp-tabs', role: 'tablist' },
           h('button', { type: 'button', role: 'tab', className: 'dmp-btn dmp-tab', 'aria-selected': tab === 'models', onClick: () => setTab('models') }, 'Models'),
           h('button', { type: 'button', role: 'tab', className: 'dmp-btn dmp-tab', 'aria-selected': tab === 'usage', onClick: () => setTab('usage') }, 'Usage')),
-        h('button', { type: 'button', className: 'dmp-btn', disabled: refreshing, onClick: () => load() }, refreshing ? 'Refreshing…' : 'Refresh')),
+        h('button', { type: 'button', className: 'dmp-btn', disabled: refreshing || busy !== '', onClick: () => load() }, refreshing ? 'Refreshing…' : 'Refresh')),
       snap.available === false
         ? h('div', { className: 'dmp-empty' }, 'This host cannot set up model providers.')
         : h('div', { className: 'dmp-summary' },

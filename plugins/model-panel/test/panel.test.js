@@ -108,3 +108,241 @@ test('the panel and its icon build from the host hooks', () => {
   assert.equal(icon.type, 'svg')
   assert.equal(icon.props['aria-hidden'], true)
 })
+
+// A minimal hooks runtime: enough to run the panel, re-render it when its state
+// changes, and hand the test the rendered tree.
+function createRuntime() {
+  const states = []
+  const refs = []
+  const memos = []
+  const effects = []
+  let index = 0
+  let dirty = false
+  let tree = null
+  let last = null
+  const sameDeps = (a, b) => a === undefined || b === undefined || (a.length === b.length && a.every((value, i) => Object.is(value, b[i])))
+  const react = {
+    createElement: (type, props, ...children) => ({
+      type,
+      props: props ?? {},
+      children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
+    }),
+    Fragment: 'Fragment',
+    useState(initial) {
+      const slot = index++
+      if (!(slot in states)) states[slot] = typeof initial === 'function' ? initial() : initial
+      const set = (next) => {
+        const value = typeof next === 'function' ? next(states[slot]) : next
+        if (!Object.is(value, states[slot])) {
+          states[slot] = value
+          dirty = true
+        }
+      }
+      return [states[slot], set]
+    },
+    useRef(initial) {
+      const slot = index++
+      if (!(slot in refs)) refs[slot] = { current: initial }
+      return refs[slot]
+    },
+    useMemo(fn, deps) {
+      const slot = index++
+      const prev = memos[slot]
+      if (prev !== undefined && sameDeps(prev.deps, deps)) return prev.value
+      const value = fn()
+      memos[slot] = { deps, value }
+      return value
+    },
+    useCallback(fn, deps) { return react.useMemo(() => fn, deps) },
+    useEffect(fn, deps) {
+      const slot = index++
+      const prev = effects[slot]
+      if (prev !== undefined && sameDeps(prev.deps, deps)) return
+      effects[slot] = { deps, fn, cleanup: prev?.cleanup, pending: true }
+    },
+    useLayoutEffect(fn, deps) { react.useEffect(fn, deps) },
+    useSyncExternalStore: () => undefined,
+  }
+  const runEffects = () => {
+    for (const effect of effects) {
+      if (effect === undefined || effect.pending !== true) continue
+      effect.pending = false
+      effect.cleanup?.()
+      effect.cleanup = effect.fn()
+    }
+  }
+  const render = (Component, props) => {
+    last = { Component, props }
+    index = 0
+    dirty = false
+    tree = Component(props)
+    runEffects()
+    return tree
+  }
+  const settle = async () => {
+    for (let round = 0; round < 200; round += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      if (!dirty) return tree
+      render(last.Component, last.props)
+    }
+    throw new Error('the panel never settled')
+  }
+  return { react, render, settle }
+}
+
+// A host whose answers arrive when the test says so.
+function createHost() {
+  const calls = []
+  const call = (endpoint, payload) => {
+    let resolve
+    let reject
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+    calls.push({ endpoint, payload, resolve, reject, taken: false })
+    return promise
+  }
+  const take = (endpoint, match = () => true) => {
+    const entry = calls.find(item => item.endpoint === endpoint && !item.taken && match(item))
+    if (entry === undefined) throw new Error(`no pending ${endpoint} call`)
+    entry.taken = true
+    return entry
+  }
+  const count = (endpoint, match = () => true) => calls.filter(item => item.endpoint === endpoint && match(item)).length
+  return { call, take, count }
+}
+
+const textOf = (node) => {
+  if (node === null || node === undefined || typeof node === 'boolean') return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  return (node.children ?? []).map(textOf).join('')
+}
+
+const findAll = (node, match, out = []) => {
+  if (node === null || typeof node !== 'object') return out
+  if (match(node)) out.push(node)
+  for (const child of node.children ?? []) findAll(child, match, out)
+  return out
+}
+
+const button = (tree, label) => {
+  const found = findAll(tree, node => node.type === 'button' && (node.props['aria-label'] === label || textOf(node) === label))
+  if (found.length === 0) throw new Error(`no button ${label}`)
+  return found[0]
+}
+
+const providersView = (...ids) => ({ available: true, providers: ids.map(id => ({ id, name: id, key: { configured: true, writable: true } })), addable: [] })
+const detailOf = (id, models, over = {}) => ({
+  id,
+  name: id,
+  revision: 1,
+  writable: true,
+  fields: ['baseURL', 'models', 'modelOverrides', 'retryPolicy'],
+  models: { user: null, overrides: null, inherited: [], installed: [], served: [], maxModels: 50, ...models },
+  ...over,
+})
+const noState = { defaultModel: null, bots: [] }
+const noUsage = { owners: [], models: [], kinds: [], rows: [], now: '2026-01-01 00', scanning: false }
+
+// Answers the load that is waiting on `providers`, then its reads.
+const answerLoad = async (runtime, host, { providers, details, state = noState, usage = noUsage }) => {
+  await runtime.settle()
+  host.take('providers').resolve(providers)
+  await runtime.settle()
+  for (const [id, detail] of Object.entries(details)) host.take('provider-detail', entry => entry.payload.provider === id).resolve(detail)
+  await runtime.settle()
+  host.take('state').resolve(state)
+  host.take('usage').resolve(usage)
+  return runtime.settle()
+}
+
+const panelOn = (host) => {
+  const runtime = createRuntime()
+  const Panel = createModelPanel(runtime.react, { call: host.call, timeZone: 'UTC', now: () => 1_767_225_600_000 })
+  return {
+    runtime,
+    tree: runtime.render(Panel, { visible: true }),
+    // The tab going away and coming back, which loads again.
+    hide: () => runtime.render(Panel, { visible: false }),
+    show: () => runtime.render(Panel, { visible: true }),
+  }
+}
+
+test('a slow load that answers after a newer one never overwrites it', async () => {
+  const host = createHost()
+  const { runtime, hide, show } = panelOn(host)
+  const slow = host.take('providers')
+
+  hide()
+  show()
+  let tree = await answerLoad(runtime, host, {
+    providers: providersView('new-a', 'new-b'),
+    details: {
+      'new-a': detailOf('new-a', { user: [{ id: 'm/one' }, { id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }, { id: 'm/three' }] }, { revision: 2 }),
+      'new-b': detailOf('new-b', { user: [{ id: 'x/one' }], installed: [{ id: 'x/one' }] }, { revision: 3 }),
+    },
+  })
+  assert.match(textOf(tree), /2 routes · 4 models/)
+
+  slow.resolve(providersView('old'))
+  tree = await runtime.settle()
+  assert.equal(host.count('provider-detail', entry => entry.payload.provider === 'old'), 0, 'the superseded load reads nothing more')
+  assert.match(textOf(tree), /2 routes · 4 models/)
+
+  button(tree, 'Disable m/one').props.onClick()
+  tree = await runtime.settle()
+  assert.equal(host.take('provider-save').payload.revision, 2, 'the toggle carries the revision the newest load read')
+})
+
+test('a write started while a load is in flight drops that load', async () => {
+  const host = createHost()
+  const { runtime, tree: first } = panelOn(host)
+  let tree = await answerLoad(runtime, host, {
+    providers: providersView('r'),
+    details: { r: detailOf('r', { user: [{ id: 'm/one' }, { id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }, { id: 'm/three' }] }, { revision: 5 }) },
+  })
+  assert.match(textOf(tree), /1 route · 3 models/)
+
+  button(tree, 'Refresh').props.onClick()
+  const stale = host.take('providers')
+  button(tree, 'Disable m/one').props.onClick()
+  tree = await runtime.settle()
+  const write = host.take('provider-save')
+  assert.equal(write.payload.revision, 5)
+  assert.equal(button(tree, 'Refresh').props.disabled, true, 'a refresh waits for the write')
+
+  stale.resolve(providersView('r'))
+  tree = await runtime.settle()
+  assert.equal(host.count('provider-detail'), 1, 'the load the write superseded reads nothing more')
+
+  const saved = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }, { id: 'm/three' }] }, { revision: 6 })
+  write.resolve(saved)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: saved } })
+  assert.match(textOf(tree), /3 models · 1 on/)
+  assert.match(textOf(tree), /Saved r: 1 model kept\./)
+})
+
+test('undo on a route stored as an empty list restores the inherited list', async () => {
+  const host = createHost()
+  const { runtime, tree: first } = panelOn(host)
+  let tree = await answerLoad(runtime, host, {
+    providers: providersView('r'),
+    details: { r: detailOf('r', { user: [], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 4 }) },
+  })
+  assert.match(textOf(tree), /2 models · 2 on/)
+
+  button(tree, 'Disable m/one').props.onClick()
+  tree = await runtime.settle()
+  const write = host.take('provider-save')
+  assert.deepEqual(write.payload.patch.models, [{ id: 'm/two' }])
+  const saved = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 5 })
+  write.resolve(saved)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: saved } })
+  assert.match(textOf(tree), /2 models · 1 on/)
+
+  button(tree, 'Undo last change').props.onClick()
+  tree = await runtime.settle()
+  host.take('provider-detail', entry => entry.payload.provider === 'r').resolve(saved)
+  tree = await runtime.settle()
+  const undone = host.take('provider-save')
+  assert.equal(undone.payload.patch.models, null)
+  assert.equal(undone.payload.revision, 5)
+})

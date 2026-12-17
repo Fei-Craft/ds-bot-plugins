@@ -75,13 +75,17 @@ export function normalizeRoute(provider, detail) {
   const name = (typeof provider?.name === 'string' && provider.name !== '' ? provider.name : null)
     ?? (typeof detail?.name === 'string' && detail.name !== '' ? detail.name : id)
   const models = detail?.models ?? {}
-  const explicit = Array.isArray(models.user) ? models.user : null
+  const rawUser = Array.isArray(models.user) ? models.user : null
   const stored = new Map()
-  for (const item of explicit ?? []) {
+  for (const item of rawUser ?? []) {
     const modelId = idOf(item)
     // The host's own editor takes objects only, so a bare id is carried as `{ id }`.
     if (modelId !== '' && !stored.has(modelId)) stored.set(modelId, typeof item === 'string' ? { id: modelId } : { ...item, id: modelId })
   }
+  // The host reads a list that holds no model on a catalog route as "serve the whole
+  // catalog again", so such a route is not locked to a list here either. A hand-declared
+  // route keeps what it stores.
+  const explicit = rawUser !== null && (detail?.declared === true || stored.size > 0) ? rawUser : null
   const meta = new Map()
   for (const list of [models.inherited, models.installed, models.served]) {
     for (const item of Array.isArray(list) ? list : []) {
