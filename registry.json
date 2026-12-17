@@ -71,6 +71,33 @@
           "description": "官方 Playwright MCP 服务（@playwright/mcp），在独立外部浏览器窗口运行，不显示在 DS Bot 侧边栏。"
         }
       }
+    },
+    {
+      "id": "dsh:ds-bot-bitwarden-secrets",
+      "name": "Bitwarden Secrets",
+      "description": "Official Bitwarden / Vaultwarden external secret provider plugin for DS Bot. Adds bw:// secret references to Settings → Tools → Secrets and request_secret.",
+      "author": "Fei-Craft",
+      "version": "0.1.0",
+      "category": "tools",
+      "kind": "dsh",
+      "verified": true,
+      "tags": [
+        "secrets",
+        "bitwarden",
+        "vaultwarden",
+        "secret-provider"
+      ],
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-bitwarden-secrets",
+        "spec": "git+https://github.com/Fei-Craft/ds-bot-plugins.git#16f32e71b748bcace73da53e2f7dea9b2ce1a727&path:/plugins/bitwarden-secrets"
+      },
+      "locales": {
+        "zh": {
+          "name": "Bitwarden 密钥源",
+          "description": "DS Bot 官方 Bitwarden / Vaultwarden 外部密钥源插件，为 Settings → Tools → Secrets 与 request_secret 增加 bw:// 密钥引用。"
+        }
+      }
     }
   ]
 }
