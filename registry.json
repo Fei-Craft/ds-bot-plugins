@@ -92,7 +92,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-adeck",
-        "spec": "github:Fei-Craft/ds-bot-plugins#0000000000000000000000000000000000000000&path:plugins/adeck"
+        "spec": "github:Fei-Craft/ds-bot-plugins#c7887293d41273f68117183ee1822704edaf1b28&path:plugins/adeck"
       },
       "locales": {
         "zh": {
