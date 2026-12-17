@@ -1,0 +1,158 @@
+// The chart kit: what a side app needs to draw an rhp chart in DS Bot's right panel.
+//
+// DS Bot's renderer runs under a Content-Security-Policy with `script-src 'self'`, so nothing here
+// may compile code at run time. rhp's own `html` tagged template does (`new Function`), so the
+// vendored runtime leaves it out and charts are written with `createComponent` and `h` instead.
+// See README.md for the authoring rules.
+
+let loading = null
+
+/** The vendored rhp runtime (rhp, Solid and Solid's hyperscript), loaded on first use. */
+export function loadRhp() {
+  loading ??= import('./vendor/rhp.js')
+  return loading
+}
+
+/** Deep copy of plain data, so a chart's store never holds the app's own arrays and objects. */
+export function copy(value) {
+  if (Array.isArray(value)) return value.map(copy)
+  if (value === null || typeof value !== 'object') return value
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return value
+  const out = {}
+  for (const key of Object.keys(value)) out[key] = copy(value[key])
+  return out
+}
+
+/** The props whose value is not the same as before, for a chart that is already drawn. */
+export function changedProps(before, after) {
+  const changed = {}
+  const from = before ?? {}
+  const to = after ?? {}
+  for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
+    if (from[key] !== to[key]) changed[key] = to[key]
+  }
+  return changed
+}
+
+const THEME_TOKENS = {
+  ink: '--bt-ink',
+  muted: '--bt-ink-2',
+  grid: '--bt-line-2',
+  surface: '--bt-card',
+  positive: '--bt-green',
+  negative: '--bt-danger',
+  font: '--bt-font',
+}
+const SERIES_TOKENS = ['--bt-accent', '--bt-green', '--bt-star', '--bt-danger']
+
+/** An rhp theme from DS Bot's design tokens, read by `read(tokenName) -> css value`. */
+export function chartThemeFrom(read) {
+  const theme = {}
+  for (const [key, token] of Object.entries(THEME_TOKENS)) {
+    const value = read(token)
+    if (value) theme[key] = value
+  }
+  const series = SERIES_TOKENS.map(read).filter(Boolean)
+  if (series.length > 0) theme.series = series
+  return theme
+}
+
+/** The theme a chart drawn in `element` takes from the host's tokens, light or dark. */
+export function readChartTheme(element) {
+  const style = getComputedStyle(element)
+  return chartThemeFrom((token) => style.getPropertyValue(token).trim())
+}
+
+/** Calls `listener` when the host's theme may have changed; returns what stops watching. */
+export function watchTheme(listener) {
+  if (typeof document === 'undefined') return () => {}
+  const observer = new MutationObserver(() => listener())
+  for (const node of [document.documentElement, document.body]) {
+    if (node) observer.observe(node, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-theme', 'class', 'style'] })
+  }
+  const media = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null
+  media?.addEventListener?.('change', listener)
+  return () => {
+    observer.disconnect()
+    media?.removeEventListener?.('change', listener)
+  }
+}
+
+/**
+ * Draws `chart` (a function of props, written with the vendored runtime) into `element`.
+ * Returns `set(next)`, which hands the chart the props that changed, and `dispose()`.
+ */
+export function mountChart(rhp, chart, element, props = {}) {
+  const [state, setState] = rhp.createStore(copy(props))
+  const dispose = rhp.render(() => chart(state), element)
+  return {
+    set(next) {
+      setState(rhp.reconcile({ ...rhp.unwrap(state), ...copy(next) }))
+    },
+    dispose,
+  }
+}
+
+/**
+ * A React component that draws one chart and keeps it in step with its props and the host theme.
+ * `chart` is a function defined at the top level of a module; every other prop goes to the chart,
+ * except `className` and `style`, which go on the element the chart is drawn into.
+ */
+export function createChartHost(React) {
+  const { createElement, useEffect, useLayoutEffect, useRef, useState } = React
+  const useBeforePaint = useLayoutEffect || useEffect
+
+  return function ChartHost({ chart, className, style, ...props }) {
+    const box = useRef(null)
+    const drawn = useRef(null)
+    const latest = useRef(props)
+    latest.current = props
+    const [failure, setFailure] = useState(null)
+
+    useBeforePaint(() => {
+      let alive = true
+      let stopTheme = () => {}
+      loadRhp().then((rhp) => {
+        const element = box.current
+        if (!alive || !element) return
+        drawn.current = {
+          chart,
+          props: latest.current,
+          mounted: mountChart(rhp, chart, element, { ...latest.current, theme: readChartTheme(element) }),
+        }
+        stopTheme = watchTheme(() => drawn.current?.mounted.set({ theme: readChartTheme(element) }))
+      }, (error) => {
+        if (alive) setFailure(String(error && error.message ? error.message : error))
+      })
+      return () => {
+        alive = false
+        stopTheme()
+        drawn.current?.mounted.dispose()
+        drawn.current = null
+      }
+    }, [chart])
+
+    useEffect(() => {
+      const now = drawn.current
+      if (!now) return
+      const changed = changedProps(now.props, props)
+      now.props = props
+      if (Object.keys(changed).length > 0) now.mounted.set(changed)
+    })
+
+    if (failure) return createElement('div', { className: 'rhpc-note' }, `Chart failed to load: ${failure}`)
+    return createElement('div', { ref: box, className, style })
+  }
+}
+
+/** The kit a side app gets from the `rhpCharts` UI service. */
+export function createChartKit(React) {
+  return {
+    loadRhp,
+    mountChart,
+    readChartTheme,
+    watchTheme,
+    ChartHost: createChartHost(React),
+  }
+}

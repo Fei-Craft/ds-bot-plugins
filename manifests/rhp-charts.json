@@ -1,0 +1,29 @@
+{
+  "id": "dsh:ds-bot-plugin-rhp-charts",
+  "name": "rhp Charts",
+  "description": "Chart base for DS Bot side apps: a vendored rhp runtime that draws charts in the right panel under the renderer's CSP, a reusable chart kit other UI plugins can consume through the rhpCharts service, and a Charts preview tab. Pure UI plugin; it changes nothing on the host.",
+  "author": "ds-bot-plugins",
+  "category": "data",
+  "kind": "dsh",
+  "version": "0.1.0",
+  "featured": false,
+  "verified": false,
+  "tags": [
+    "charts",
+    "rhp",
+    "side-app",
+    "visualization"
+  ],
+  "homepage": "https://github.com/bezda-team/rhp",
+  "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+  "install": {
+    "packageName": "ds-bot-plugin-rhp-charts",
+    "spec": "github:Fei-Craft/ds-bot-plugins#0000000000000000000000000000000000000000&path:plugins/rhp-charts"
+  },
+  "locales": {
+    "zh": {
+      "name": "rhp 图表",
+      "description": "DS Bot 侧边栏应用的图表底座：内置 rhp 运行时，在渲染进程的 CSP 下直接画图；提供可复用的图表套件，其他 UI 插件可通过 rhpCharts 服务调用；自带一个 Charts 预览页签。纯 UI 插件，不改动宿主。"
+    }
+  }
+}

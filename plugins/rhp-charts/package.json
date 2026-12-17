@@ -1,0 +1,34 @@
+{
+  "name": "ds-bot-plugin-rhp-charts",
+  "version": "0.1.0",
+  "description": "Chart base for DS Bot side apps: rhp charts in the right panel, with a reusable kit other UI plugins can consume.",
+  "type": "module",
+  "main": "index.js",
+  "license": "Apache-2.0",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "ui",
+    "README.md",
+    "README.zh.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "keywords": [
+    "ds-bot",
+    "dsh",
+    "side-app",
+    "charts",
+    "rhp"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "name": "rhp Charts",
+      "entry": "./ui/index.js"
+    }
+  }
+}
