@@ -90,7 +90,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-session-trajectory",
-        "spec": "github:Fei-Craft/ds-bot-plugins#29be70e4af7022f0498a08aa4687fc76ab89731d&path:plugins/session-trajectory"
+        "spec": "github:Fei-Craft/ds-bot-plugins#9dab11f3d936262fb8cca498e15cf2cba7eb7e64&path:plugins/session-trajectory"
       },
       "locales": {
         "zh": {
