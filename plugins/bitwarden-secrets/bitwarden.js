@@ -316,11 +316,15 @@ export function createBitwardenDriver({
   const prefixRbw = Array.isArray(rbwBinArgs) ? rbwBinArgs.map(String) : []
   const baseEnv = () => {
     const extra = typeof env === 'function' ? env() : env
-    // Copying the parent environment into a plain object makes lookups
-    // case-sensitive, so each name is written through a case-insensitive
-    // delete-first pass that keeps exactly one spelling per variable.
-    const next = {}
-    for (const [key, value] of Object.entries(process.env)) writeEnv(next, key, value)
+    // Windows environment names are case-insensitive, so a plain-object copy of
+    // the parent environment has to fold them to one spelling per variable. POSIX
+    // names are case-sensitive: HTTPS_PROXY and https_proxy are two variables and
+    // both must reach the child.
+    const fold = process.platform === 'win32'
+    const next = fold ? {} : { ...process.env }
+    if (fold) {
+      for (const [key, value] of Object.entries(process.env)) writeEnv(next, key, value)
+    }
     if (extra) {
       for (const [key, value] of Object.entries(extra)) writeEnv(next, key, value)
     }
@@ -366,6 +370,8 @@ export function createBitwardenDriver({
     const session = sessionOf(next)
     // The master secret reaches only the unlock child that asks for it by name.
     deleteEnv(next, MASTER_PASSWORD_ENV)
+    // A background call must fail fast instead of waiting on a desktop prompt.
+    writeEnv(next, 'BW_NOINTERACTION', 'true')
     for (const [key, value] of Object.entries(extra)) writeEnv(next, key, value)
     if (session !== '') writeEnv(next, 'BW_SESSION', session)
     else deleteEnv(next, 'BW_SESSION')
@@ -450,31 +456,40 @@ export function createBitwardenDriver({
 
   async function rbwStatus(normalized, signal, generation = sessionGeneration) {
     if (rbwDetached) return viewOf(normalized, 'locked', { backend: 'rbw', code: 'BITWARDEN_RBW_DETACHED' })
-    let raw
+    // rbw has no `status` subcommand: `unlocked` answers with its exit code and
+    // never opens an agent prompt, and `config show` reports the account and server.
+    let unlocked = false
     try {
-      raw = await runRbw(['status'], { signal })
+      await runRbw(['unlocked'], { signal })
+      unlocked = true
     } catch (error) {
       const stale = staleStatusView(normalized, 'rbw', generation)
       if (stale) return stale
-      const unavailable = error?.code === 'BITWARDEN_CLI_NOT_FOUND'
-      return viewOf(normalized, unavailable ? 'unavailable' : 'error', { backend: 'rbw', code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
+      // A non-zero exit is the locked answer; anything else is a real failure.
+      if (error?.code !== 'BITWARDEN_CLI_FAILED') {
+        const unavailable = error?.code === 'BITWARDEN_CLI_NOT_FOUND'
+        return viewOf(normalized, unavailable ? 'unavailable' : 'error', { backend: 'rbw', code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
+      }
     }
-    const stale = staleStatusView(normalized, 'rbw', generation)
+    let stale = staleStatusView(normalized, 'rbw', generation)
     if (stale) return stale
-    let probe = ''
-    let reported
-    const data = parseJson(raw)
-    if (data !== null && typeof data === 'object') {
-      probe = String(data.status ?? data.state ?? '').toLowerCase()
-      reported = data.serverUrl ?? data.server_url ?? data.server
-    } else {
-      const text = String(raw).toLowerCase()
-      const url = String(raw).match(/https:\/\/[^\s"'<>]+/i)
-      if (url !== null) reported = url[0].replace(/[),.;]+$/, '')
-      if (text.includes('unlocked')) probe = 'unlocked'
-      else if (text.includes('locked')) probe = 'locked'
-      else if (text.includes('not logged in') || text.includes('unauthenticated')) probe = 'unauthenticated'
+    let raw
+    try {
+      raw = await runRbw(['config', 'show'], { signal })
+    } catch (error) {
+      stale = staleStatusView(normalized, 'rbw', generation)
+      if (stale) return stale
+      return viewOf(normalized, 'error', { backend: 'rbw', code: error?.code ?? 'BITWARDEN_CLI_FAILED' })
     }
+    stale = staleStatusView(normalized, 'rbw', generation)
+    if (stale) return stale
+    const data = parseJson(raw)
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      return viewOf(normalized, 'error', { backend: 'rbw', code: 'BITWARDEN_INVALID_OUTPUT' })
+    }
+    const email = typeof data.email === 'string' ? data.email.trim() : ''
+    const reported = data.base_url ?? data.baseUrl ?? data.server_url ?? data.server
+    const probe = email === '' ? 'unauthenticated' : (unlocked ? 'unlocked' : 'locked')
     return stateFromProbe(normalized, 'rbw', probe, reported)
   }
 
@@ -522,6 +537,21 @@ export function createBitwardenDriver({
     throw cliError('Bitwarden CLI returned invalid item data.', 'BITWARDEN_INVALID_OUTPUT')
   }
 
+  // rbw's list only returns summaries, so a matched entry is decrypted once per
+  // batch with `get <id> --raw`, whose login fields live under `data`.
+  async function fullItem(backend, item, signal, cache) {
+    if (backend === 'bw') return item
+    const cached = cache.get(item.id)
+    if (cached !== undefined) return cached
+    const raw = await runRbw(['get', item.id, '--raw'], { signal })
+    const data = parseJson(raw)
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw cliError('Bitwarden CLI returned invalid item data.', 'BITWARDEN_INVALID_OUTPUT')
+    }
+    cache.set(item.id, data)
+    return data
+  }
+
   function itemFields(item) {
     if (Array.isArray(item.fields)) return item.fields
     if (item.fields !== null && typeof item.fields === 'object') {
@@ -530,33 +560,56 @@ export function createBitwardenDriver({
     return []
   }
 
-  // `bw` nests login data under `login`; rbw's raw JSON uses flat item fields.
-  // Both shapes (and both URI entry forms) resolve to the same value.
+  // `bw` nests login data under `login`; rbw's decrypted entry nests it under
+  // `data` and its summary calls the username `user`. Every shape (and both URI
+  // entry forms) resolves to the same value.
+  function itemSources(item) {
+    const sources = []
+    if (item === null || typeof item !== 'object') return sources
+    if (item.data !== null && typeof item.data === 'object' && !Array.isArray(item.data)) sources.push(item.data)
+    if (item.login !== null && typeof item.login === 'object' && !Array.isArray(item.login)) sources.push(item.login)
+    sources.push(item)
+    return sources
+  }
+
+  function firstString(sources, keys) {
+    for (const source of sources) {
+      for (const key of keys) {
+        if (typeof source[key] === 'string') return source[key]
+      }
+    }
+    return undefined
+  }
+
   function pick(item, parsed) {
     const missing = () => ({ ok: false, error: cliError('Bitwarden field was not found.', 'BITWARDEN_FIELD_MISSING') })
+    const sources = itemSources(item)
     if (parsed.custom) {
-      const hits = itemFields(item).filter(entry => entry !== null && typeof entry === 'object' && entry.name === parsed.field)
+      const owner = sources.find(source => Array.isArray(source.fields) || (source.fields !== null && typeof source.fields === 'object'))
+      const hits = owner === undefined
+        ? []
+        : itemFields(owner).filter(entry => entry !== null && typeof entry === 'object' && entry.name === parsed.field)
       if (hits.length === 0) return missing()
       if (hits.length > 1) return { ok: false, error: cliError('Bitwarden field is ambiguous.', 'BITWARDEN_FIELD_AMBIGUOUS') }
       const value = hits[0].value
       return typeof value === 'string' ? { ok: true, value } : missing()
     }
-    const login = item.login !== null && typeof item.login === 'object' ? item.login : {}
     if (parsed.field === PASSWORD_FIELD) {
-      const value = typeof login[PASSWORD_FIELD] === 'string' ? login[PASSWORD_FIELD] : item[PASSWORD_FIELD]
-      return typeof value === 'string' ? { ok: true, value } : missing()
+      const value = firstString(sources, [PASSWORD_FIELD])
+      return value === undefined ? missing() : { ok: true, value }
     }
     if (parsed.field === 'username') {
-      const value = typeof login.username === 'string' ? login.username : item.username
-      return typeof value === 'string' ? { ok: true, value } : missing()
+      const value = firstString(sources, ['username', 'user'])
+      return value === undefined ? missing() : { ok: true, value }
     }
-    if (parsed.field === 'notes') return typeof item.notes === 'string' ? { ok: true, value: item.notes } : missing()
+    if (parsed.field === 'notes') {
+      const value = firstString(sources, ['notes'])
+      return value === undefined ? missing() : { ok: true, value }
+    }
     if (parsed.field === 'uri') {
       const candidates = []
-      if (Array.isArray(login.uris)) candidates.push(...login.uris)
-      if (Array.isArray(item.uris)) candidates.push(...item.uris)
-      if (typeof login.uri === 'string') candidates.push(login.uri)
-      if (typeof item.uri === 'string') candidates.push(item.uri)
+      for (const source of sources) if (Array.isArray(source.uris)) candidates.push(...source.uris)
+      for (const source of sources) if (typeof source.uri === 'string') candidates.push(source.uri)
       for (const entry of candidates) {
         if (typeof entry === 'string' && entry !== '') return { ok: true, value: entry }
         if (entry !== null && typeof entry === 'object' && typeof entry.uri === 'string' && entry.uri !== '') {
@@ -565,15 +618,9 @@ export function createBitwardenDriver({
       }
       return missing()
     }
-    // A stored totp field is a seed or otpauth URL for `bw`; the current code is
-    // always computed by totpFor() rather than echoed back from the item.
+    // A stored totp field is a seed or otpauth URL; the current code is always
+    // computed by totpFor() rather than echoed back from the item.
     return missing()
-  }
-
-  function directRbwTotp(item) {
-    if (typeof item.totp !== 'string') return undefined
-    const value = item.totp.trim()
-    return /^\d{6,8}$/.test(value) ? { ok: true, value } : undefined
   }
 
   // An item id comes from the vault payload, never from the reference, so it is
@@ -590,7 +637,7 @@ export function createBitwardenDriver({
     try {
       const raw = backend === 'bw'
         ? await runBw(['get', 'totp', item.id], { signal })
-        : await runRbw(['get', item.id, '--field', 'totp', '--raw'], { signal })
+        : await runRbw(['code', item.id], { signal })
       const value = String(raw).trim()
       if (value === '') throw cliError('Bitwarden TOTP was not found.', 'BITWARDEN_FIELD_MISSING')
       if (!/^\d{6,8}$/.test(value)) throw cliError('Bitwarden TOTP is invalid.', 'BITWARDEN_INVALID_TOTP')
@@ -626,6 +673,7 @@ export function createBitwardenDriver({
     const items = await within(listItems(backend, signal))
     if (!sessionIsCurrent(generation)) throw sessionChangedError()
     const results = new Map()
+    const fullItems = new Map()
     for (const entry of parsed) {
       const uuid = UUID_RE.test(entry.item)
       const wantedId = uuid ? entry.item.toLowerCase() : null
@@ -643,15 +691,25 @@ export function createBitwardenDriver({
       }
       const item = matches[0]
       if (entry.field === 'totp' && !entry.custom) {
-        let outcome = backend === 'rbw' ? directRbwTotp(item) : undefined
-        if (outcome === undefined) {
-          outcome = await within(totpFor(backend, item, signal))
-          if (!sessionIsCurrent(generation)) throw sessionChangedError()
-        }
+        const outcome = await within(totpFor(backend, item, signal))
+        if (!sessionIsCurrent(generation)) throw sessionChangedError()
         results.set(entry.reference, outcome)
-      } else {
-        results.set(entry.reference, pick(item, entry))
+        continue
       }
+      if (!isSafeItemId(item.id)) {
+        results.set(entry.reference, { ok: false, error: cliError('Bitwarden item id is invalid.', 'BITWARDEN_INVALID_ITEM_ID') })
+        continue
+      }
+      let full
+      try {
+        full = await fullItem(backend, item, signal, fullItems)
+      } catch (error) {
+        if (!sessionIsCurrent(generation)) throw sessionChangedError()
+        results.set(entry.reference, { ok: false, error })
+        continue
+      }
+      if (!sessionIsCurrent(generation)) throw sessionChangedError()
+      results.set(entry.reference, pick(full, entry))
     }
     return results
   }
@@ -666,7 +724,13 @@ export function createBitwardenDriver({
     const normalized = validateBitwardenConfig(config)
     if (disposed) throw cliError('Bitwarden driver is disposed.', 'BITWARDEN_DRIVER_DISPOSED')
     const generation = sessionGeneration
-    const backend = await chooseBackend(normalized, options.signal)
+    let backend
+    try {
+      backend = await chooseBackend(normalized, options.signal)
+    } catch (error) {
+      if (!sessionIsCurrent(generation)) throw sessionChangedError()
+      throw error
+    }
     if (!sessionIsCurrent(generation)) throw sessionChangedError()
     if (backend !== 'bw') throw cliError('Bitwarden unlock is only available with the bw backend.', 'BITWARDEN_UNLOCK_UNSUPPORTED')
     if (typeof masterPassword !== 'string' || masterPassword === '' || masterPassword.length > MAX_MASTER_PASSWORD_LENGTH) {
@@ -703,7 +767,17 @@ export function createBitwardenDriver({
   async function lock(config) {
     const normalized = validateBitwardenConfig(config)
     clearSession()
-    const backend = await chooseBackend(normalized)
+    const generation = sessionGeneration
+    let backend
+    try {
+      backend = await chooseBackend(normalized)
+    } catch (error) {
+      if (!sessionIsCurrent(generation)) throw sessionChangedError()
+      throw error
+    }
+    // A session change during the probe makes the answer belong to an old
+    // generation: the new one must not inherit its rbw detachment.
+    if (!sessionIsCurrent(generation)) throw sessionChangedError()
     if (backend === 'rbw') rbwDetached = true
     return status(normalized)
   }

@@ -54,12 +54,25 @@ function register(ctx) {
 }
 
 export function apply(ctx) {
-  let unregister = register(ctx)
+  let activeService
+  let unregister
+  // A hot-reloaded host swaps the dsBotPlugins instance: the registration that
+  // belongs to the old instance has to go before the new one is registered.
+  const sync = () => {
+    const service = pluginsOf(ctx)
+    if (service === activeService) return
+    unregister?.()
+    unregister = undefined
+    activeService = service
+    unregister = register(ctx)
+  }
+  sync()
   ctx.on?.('internal/service', (key) => {
-    if (key === 'dsBotPlugins' && !unregister) unregister = register(ctx)
+    if (key === 'dsBotPlugins') sync()
   })
   ctx.effect(() => () => {
     unregister?.()
     unregister = undefined
+    activeService = undefined
   })
 }

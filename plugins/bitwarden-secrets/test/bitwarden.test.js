@@ -27,6 +27,7 @@ function writeFakeCli(dir, kind) {
   if (existsSync(finishedPath)) rmSync(finishedPath, { force: true })
   writeFileSync(statePath, JSON.stringify({
     status: 'unlocked',
+    email: 'user@example.com',
     serverUrl: 'https://vault.example.com',
     sessionKey: 'fake-session-key',
     masterPassword: 'fake-master-pass',
@@ -41,7 +42,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, 'utf8'))
 const args = process.argv.slice(2)
 const cmd = args[0]
-appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, masterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD === state.masterPassword, hasMasterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD !== undefined, hasSession: process.env.BW_SESSION !== undefined && process.env.BW_SESSION !== '' }) + '\\n')
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, masterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD === state.masterPassword, hasMasterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD !== undefined, hasSession: process.env.BW_SESSION !== undefined && process.env.BW_SESSION !== '', noInteraction: process.env.BW_NOINTERACTION, proxyKeys: Object.keys(process.env).filter(key => key.toLowerCase() === 'https_proxy').sort() }) + '\\n')
 if (state.hangMs > 0) await new Promise(resolve => setTimeout(resolve, state.hangMs))
 const hang = state.hangMsFor?.[cmd] ?? 0
 if (hang > 0) await new Promise(resolve => setTimeout(resolve, hang))
@@ -53,6 +54,39 @@ const isRbw = ${kind === 'rbw'}
 const flag = name => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined }
 const session = flag('--session') ?? process.env.BW_SESSION ?? ''
 const unlocked = isRbw ? state.status === 'unlocked' : (state.status === 'unlocked' || (state.status === 'locked' && session === state.sessionKey))
+
+// Real rbw has no status subcommand: unlocked answers with its exit code,
+// config show prints the account and server, list --raw prints summaries
+// only, get <id> --raw prints the decrypted entry with login fields under
+// data, and code <id> prints the current TOTP code.
+if (isRbw) {
+  if (cmd === 'unlocked') process.exit(state.status === 'unlocked' ? 0 : 1)
+  if (cmd === 'config' && args[1] === 'show') {
+    process.stdout.write(JSON.stringify({ email: state.email ?? '', base_url: state.serverUrl }))
+    process.exit(0)
+  }
+  if (cmd === 'list') {
+    if (!unlocked) { process.stderr.write('locked'); process.exit(1) }
+    process.stdout.write(JSON.stringify(state.items.map(item => ({ id: item.id, type: 'login', folder: null, name: item.name, user: item.data?.username ?? item.user ?? null }))))
+    process.exit(0)
+  }
+  if (cmd === 'get') {
+    if (!unlocked || !args.includes('--raw')) process.exit(1)
+    const item = state.items.find(entry => entry.id === args[1])
+    if (item === undefined) process.exit(1)
+    process.stdout.write(JSON.stringify(item))
+    process.exit(0)
+  }
+  if (cmd === 'code') {
+    if (!unlocked) process.exit(1)
+    const value = state.totp[args[1]]
+    if (value === undefined) process.exit(1)
+    process.stdout.write(String(value))
+    process.exit(0)
+  }
+  process.stderr.write('unknown ' + args.join(' '))
+  process.exit(2)
+}
 
 if (cmd === 'status') {
   if (state.badStatus) { process.stdout.write('not json at all'); process.exit(0) }
@@ -123,6 +157,32 @@ function bwItems() {
       },
       { id: '22222222-2222-4222-8222-222222222222', name: 'Duplicate', login: { username: 'one' } },
       { id: '33333333-3333-4333-8333-333333333333', name: 'Duplicate', login: { username: 'two' } },
+    ],
+    totp: { '11111111-1111-4111-8111-111111111111': '123456' },
+  }
+}
+
+// The shape a decrypted `rbw get <id> --raw` entry really has: login fields,
+// notes, uris and custom fields live under `data`.
+function rbwItems() {
+  const secret = fresh()
+  return {
+    secret,
+    items: [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        name: 'My Vault Item',
+        data: {
+          username: 'alice@example.com',
+          'password': secret,
+          notes: 'multi\nline note',
+          totp: 'SEED_MUST_NOT_LEAK',
+          uris: ['https://vault.example.com/login'],
+          fields: [{ name: 'custom field', value: 'custom-value' }],
+        },
+      },
+      { id: '22222222-2222-4222-8222-222222222222', name: 'Duplicate', data: { username: 'one' } },
+      { id: '33333333-3333-4333-8333-333333333333', name: 'Duplicate', data: { username: 'two' } },
     ],
     totp: { '11111111-1111-4111-8111-111111111111': '123456' },
   }
@@ -249,7 +309,7 @@ test('auto falls back to rbw only when bw is unavailable, and a chosen backend i
   const first = await auto.status({ backend: 'auto' })
   assert.equal(first.backend, 'rbw')
   assert.equal(first.state, 'ready')
-  rbw.setState({ items: bwItems().items })
+  rbw.setState({ items: rbwItems().items })
   const viaRbw = await auto.readBatch({ backend: 'auto' }, ['bw://My%20Vault%20Item/username'])
   assert.equal(viaRbw.get('bw://My%20Vault%20Item/username').value, 'alice@example.com')
   rbw.setState({ status: 'locked' })
@@ -304,54 +364,38 @@ test('Bitwarden unlock refuses a server mismatch before sending the master passw
   assert.equal(JSON.stringify(fake.calls()).includes('fake-master-pass'), false)
 })
 
-test('rbw raw flat item fields work and a numeric totp code is used directly', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dsb-rbw-flat-'))
+test('rbw reads summaries, decrypts each matched entry once and never returns a TOTP seed', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-rbw-real-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const rbw = writeFakeCli(dir, 'rbw')
-  rbw.setState({
-    status: 'unlocked',
-    items: [
-      {
-        id: 'rbw-flat-1',
-        name: 'Flat Item',
-        username: 'bob',
-        'password': 'flat-secret',
-        notes: 'flat notes',
-        uris: ['https://vault.example.com/flat'],
-        totp: 'SEED_MUST_NOT_LEAK',
-        fields: [{ name: 'custom field', value: 'flat-custom' }],
-      },
-      {
-        id: 'rbw-flat-code',
-        name: 'Code Item',
-        username: 'carol',
-        'password': 'code-secret',
-        uris: [{ uri: 'https://vault.example.com/code' }],
-        totp: '654321',
-        fields: [],
-      },
-    ],
-    totp: { 'rbw-flat-1': '999999' },
-  })
+  const { secret, items, totp } = rbwItems()
+  rbw.setState({ status: 'unlocked', items, totp })
   const driver = createBitwardenDriver({ rbwBin: rbw.bin, rbwBinArgs: rbw.binArgs, env: { BW_SESSION: '' } })
   const refs = [
-    'bw://Flat%20Item/password',
-    'bw://Flat%20Item/username',
-    'bw://Flat%20Item/notes',
-    'bw://Flat%20Item/uri',
-    'bw://Flat%20Item/field/custom%20field',
-    'bw://Flat%20Item/totp',
-    'bw://Code%20Item/totp',
+    'bw://My%20Vault%20Item/password',
+    'bw://My%20Vault%20Item/username',
+    'bw://My%20Vault%20Item/notes',
+    'bw://My%20Vault%20Item/uri',
+    'bw://My%20Vault%20Item/field/custom%20field',
+    'bw://My%20Vault%20Item/totp',
+    'bw://11111111-1111-4111-8111-111111111111/totp',
   ]
   const out = await driver.readBatch({ backend: 'rbw' }, refs)
-  assert.equal(out.get(refs[0]).value, 'flat-secret')
-  assert.equal(out.get(refs[1]).value, 'bob')
-  assert.equal(out.get(refs[2]).value, 'flat notes')
-  assert.equal(out.get(refs[3]).value, 'https://vault.example.com/flat')
-  assert.equal(out.get(refs[4]).value, 'flat-custom')
-  assert.equal(out.get(refs[5]).value, '999999')
-  assert.equal(out.get(refs[6]).value, '654321')
+  assert.equal(out.get(refs[0]).value, secret)
+  assert.equal(out.get(refs[1]).value, 'alice@example.com')
+  assert.equal(out.get(refs[2]).value, 'multi\nline note')
+  assert.equal(out.get(refs[3]).value, 'https://vault.example.com/login')
+  assert.equal(out.get(refs[4]).value, 'custom-value')
+  assert.equal(out.get(refs[5]).value, '123456')
+  assert.equal(out.get(refs[6]).value, '123456')
+  const calls = rbw.calls()
+  assert.equal(calls.filter(call => call.args[0] === 'list').length, 1)
+  assert.equal(calls.filter(call => call.args[0] === 'get' && call.args.includes('--raw')).length, 1, 'one decrypt per matched entry')
+  assert.equal(calls.filter(call => call.args[0] === 'code').length, 2)
+  assert.equal(calls.some(call => call.args[0] === 'status'), false, 'rbw has no status subcommand')
+  assert.equal(calls.some(call => call.args.includes('--field')), false, 'rbw get must not mix --raw with --field')
   assert.equal(JSON.stringify([...out.values()]).includes('SEED_MUST_NOT_LEAK'), false)
+  driver.dispose()
 })
 
 test('Bitwarden plugin metadata declares the bitwarden secret provider contract', () => {
@@ -776,4 +820,112 @@ test('a session change kills the CLI children still running under the old genera
     assert.equal(fake.finished().length, 0, `${name} must leave no child running`)
     driver.dispose()
   }
+})
+
+test('rbw status probes unlocked and config show instead of a status subcommand', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-rbw-status-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const rbw = writeFakeCli(dir, 'rbw')
+  rbw.setState({ status: 'unlocked', email: 'user@example.com', serverUrl: 'https://vault.example.com' })
+  const driver = createBitwardenDriver({ rbwBin: rbw.bin, rbwBinArgs: rbw.binArgs, env: { BW_SESSION: '' } })
+  const ready = await driver.status({ backend: 'rbw' })
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.serverUrl, 'https://vault.example.com')
+  const calls = rbw.calls()
+  assert.equal(calls.some(call => call.args[0] === 'status'), false, 'rbw has no status subcommand')
+  assert.equal(calls.some(call => call.args[0] === 'unlocked'), true)
+  assert.equal(calls.some(call => call.args[0] === 'config' && call.args[1] === 'show'), true)
+
+  rbw.setState({ status: 'locked' })
+  assert.equal((await driver.status({ backend: 'rbw' })).state, 'locked')
+
+  rbw.setState({ email: '' })
+  assert.equal((await driver.status({ backend: 'rbw' })).state, 'unauthenticated')
+
+  rbw.setState({ email: 'user@example.com', serverUrl: 'https://other.example.com' })
+  assert.equal((await driver.status({ backend: 'rbw', serverUrl: 'https://vault.example.com' })).state, 'server-mismatch')
+  driver.dispose()
+})
+
+test('a POSIX child keeps both spellings of a case-variant variable', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-posix-env-'))
+  const saved = { upper: process.env.HTTPS_PROXY, lower: process.env.https_proxy }
+  process.env.HTTPS_PROXY = 'http://upper.proxy'
+  process.env.https_proxy = 'http://lower.proxy'
+  t.after(() => {
+    if (saved.upper === undefined) delete process.env.HTTPS_PROXY
+    else process.env.HTTPS_PROXY = saved.upper
+    if (saved.lower === undefined) delete process.env.https_proxy
+    else process.env.https_proxy = saved.lower
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked' })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' } })
+  await driver.status({ backend: 'bw' })
+  assert.deepEqual(fake.calls().at(-1).proxyKeys, ['HTTPS_PROXY', 'https_proxy'])
+  driver.dispose()
+})
+
+test('every CLI child runs non-interactively', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-nointeraction-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked' })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' } })
+  await driver.status({ backend: 'bw' })
+  await driver.unlock({ backend: 'bw' }, 'fake-master-pass')
+  assert.equal(fake.calls().length > 0, true)
+  assert.equal(fake.calls().every(call => call.noInteraction === 'true'), true, 'every child must run non-interactively')
+  driver.dispose()
+})
+
+test('a session change during the lock probe reports the change and keeps the new generation attached', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-lock-guard-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const rbw = writeFakeCli(dir, 'rbw')
+  rbw.setState({ status: 'unlocked', hangMsFor: { '--version': 20_000 } })
+  const driver = createBitwardenDriver({ bwBin: join(dir, 'missing-bw'), rbwBin: rbw.bin, rbwBinArgs: rbw.binArgs, env: { BW_SESSION: '' }, timeoutMs: 60_000 })
+  const locking = driver.lock({ backend: 'auto' })
+  locking.catch(() => {})
+  await waitFor(() => rbw.calls().some(call => call.args.includes('--version')), 30_000)
+  driver.reset()
+  await assert.rejects(() => locking, error => error.code === 'BITWARDEN_SESSION_CHANGED')
+  rbw.setState({ hangMsFor: {} })
+  const view = await driver.status({ backend: 'rbw' })
+  assert.equal(view.code, undefined, 'a stale probe must not detach the new generation')
+  assert.equal(view.state, 'ready')
+  driver.dispose()
+})
+
+test('a session change during the unlock probe reports the change, not an abort', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-unlock-guard-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked', hangMsFor: { '--version': 20_000 } })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' }, timeoutMs: 60_000 })
+  const unlocking = driver.unlock({ backend: 'auto' }, 'fake-master-pass')
+  unlocking.catch(() => {})
+  await waitFor(() => fake.calls().some(call => call.args.includes('--version')), 30_000)
+  driver.clearSession()
+  await assert.rejects(() => unlocking, error => error.code === 'BITWARDEN_SESSION_CHANGED')
+  driver.dispose()
+})
+
+test('a hot-reloaded dsBotPlugins service gets a fresh registration', () => {
+  const events = []
+  let service = { registerPlugin(spec) { events.push(`register:${spec.id}`); return () => events.push('unregister') } }
+  let listener
+  const ctx = {
+    get: name => name === 'dsBotPlugins' ? service : undefined,
+    on: (name, fn) => { if (name === 'internal/service') listener = fn; return () => {} },
+    effect: run => { run() },
+  }
+  apply(ctx)
+  assert.deepEqual(events, ['register:ext:bitwarden-secrets'])
+  service = { registerPlugin(spec) { events.push(`re-register:${spec.id}`); return () => events.push('re-unregister') } }
+  listener('dsBotPlugins')
+  assert.deepEqual(events, ['register:ext:bitwarden-secrets', 'unregister', 're-register:ext:bitwarden-secrets'])
+  listener('dsBotPlugins')
+  assert.equal(events.length, 3, 'the same instance must not register twice')
 })
