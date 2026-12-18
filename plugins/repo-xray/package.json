@@ -1,0 +1,38 @@
+{
+  "name": "ds-bot-plugin-repo-xray",
+  "version": "0.1.0",
+  "description": "Repository X-Ray for the DS Bot sidebar: a code map, hotspots, owners and commit cadence read from a Git repository's history.",
+  "keywords": [
+    "dsh-plugin",
+    "ds-bot",
+    "sidebar",
+    "git",
+    "code-map",
+    "analytics"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "ui",
+    "licenses",
+    "NOTICE.md",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "entry": "./ui/index.js",
+      "name": "Repo X-Ray",
+      "inject": [
+        "rhpCharts"
+      ]
+    }
+  }
+}
