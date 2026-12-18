@@ -1,0 +1,34 @@
+{
+  "name": "ds-bot-plugin-mcp-call-lens",
+  "version": "0.1.0",
+  "description": "MCP call lens for the DS Bot sidebar: traffic, latency and failures of the MCP tool calls the team's Bots make.",
+  "keywords": [
+    "dsh-plugin",
+    "ds-bot",
+    "sidebar",
+    "mcp",
+    "observability"
+  ],
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "ui",
+    "README.md",
+    "NOTICE.md",
+    "licenses"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "entry": "./ui/index.js",
+      "name": "MCP Call Lens"
+    }
+  }
+}

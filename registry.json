@@ -71,6 +71,34 @@
           "description": "官方 Playwright MCP 服务（@playwright/mcp），在独立外部浏览器窗口运行，不显示在 DS Bot 侧边栏。"
         }
       }
+    },
+    {
+      "id": "dsh:ds-bot-plugin-mcp-call-lens",
+      "name": "MCP Call Lens",
+      "description": "Desktop sidebar panel for the MCP tool calls the team's Bots make: traffic, latency and failures per server and tool, with alerts for slow, failing and oversized calls. Reads DS Bot's own api/bot route only, with no external network and no dependencies. Takes its alert model from mcp-lens (MIT).",
+      "author": "klarkxy",
+      "version": "0.1.0",
+      "category": "dev",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsh-plugin",
+        "sidebar",
+        "mcp",
+        "observability"
+      ],
+      "homepage": "https://github.com/Fei-Craft/ds-bot-plugins/tree/main/plugins/mcp-call-lens",
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-plugin-mcp-call-lens",
+        "spec": "github:Fei-Craft/ds-bot-plugins#59799835f32cb21ccde572fa7a57212669805910&path:plugins/mcp-call-lens"
+      },
+      "locales": {
+        "zh": {
+          "name": "MCP 调用透视",
+          "description": "DS Bot 桌面端侧边栏的 MCP 调用透视：按服务器与工具看流量、延迟与失败，对慢调用、反复失败和超大返回给出告警。只走 DS Bot 自身的 api/bot 通道，不访问外部网络，无第三方依赖。告警模型借鉴 mcp-lens（MIT）。"
+        }
+      }
     }
   ]
 }
