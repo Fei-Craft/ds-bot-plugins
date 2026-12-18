@@ -33,7 +33,7 @@ Agent: <Agent> (<Model>)
 
 - [ ] One issue, one subject. / 只做一件事。
 - [ ] `manifests/` changed → `registry.json` regenerated with `npm run build` and committed. / 改了 `manifests/` 已用 `npm run build` 重新生成并提交 `registry.json`。
-- [ ] Self-hosted install specs are pinned to the current commit (`npm run pin`). / 自托管的安装规格已固定到当前提交（`npm run pin`）。
+- [ ] Self-hosted install specs name the full commit of the latest change to their `plugins/<name>` directory (run `npm run pin` when the repository has a pin script). / 自托管的安装规格已固定到对应 `plugins/<name>` 目录最近一次改动所在提交的完整提交号（仓库有 pin 脚本时运行 `npm run pin`）。
 - [ ] No keys, tokens or personal data, also in screenshots. / 没有密钥、token 或个人信息，截图里也没有。
 - [ ] No AI tool as author or `Co-authored-by`. / 没有把 AI 工具写成作者或 `Co-authored-by`。
 - [ ] Substantive external issue/idea credited with `Co-authored-by` (GitHub noreply, unless opted out), or N/A. / 促成改动的高质量外部 Issue/想法已按规范加 `Co-authored-by`（GitHub noreply 邮箱，对方介意除外），或不适用。
