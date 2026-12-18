@@ -161,13 +161,36 @@ function killProcessTree(child) {
   force.unref?.()
 }
 
+// Windows environment names are case-insensitive, so every read, write and delete
+// of a child environment entry has to match the name case-insensitively.
+function envKeysOf(env, name) {
+  const upper = name.toUpperCase()
+  return Object.keys(env).filter(key => key.toUpperCase() === upper)
+}
+
+function readEnv(env, name) {
+  let found
+  for (const key of envKeysOf(env, name)) found = env[key]
+  return found
+}
+
+function deleteEnv(env, name) {
+  for (const key of envKeysOf(env, name)) delete env[key]
+}
+
+function writeEnv(env, name, value) {
+  deleteEnv(env, name)
+  env[name] = value
+}
+
 function cliError(message, code, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra })
 }
 
-function runBitwardenCli(bin, args, { timeoutMs, signal, env }) {
+function runBitwardenCli(bin, args, { timeoutMs, signals = [], env }) {
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
+    const live = signals.filter(signal => signal !== undefined && signal !== null)
+    if (live.some(signal => signal.aborted)) {
       reject(cliError('Bitwarden CLI call was aborted.', 'ABORT_ERR'))
       return
     }
@@ -183,9 +206,9 @@ function runBitwardenCli(bin, args, { timeoutMs, signal, env }) {
     const stdoutChunks = []
     let launch
     try {
-      const resolvedBin = process.platform === 'win32' && !bin.includes('/') && !bin.includes('\\')
-        ? (findExecutable(bin, { env }) ?? bin)
-        : bin
+      // Every platform resolves through PATH and the POSIX fallbacks, so a bare
+      // `bw` finds a Homebrew or ~/bin install even when the host PATH is thin.
+      const resolvedBin = findExecutable(bin, { env }) ?? bin
       launch = launchOf(resolvedBin, args, { env })
     } catch (error) {
       reject(cliError('Bitwarden CLI could not start.', error?.code ?? 'BITWARDEN_CLI_SPAWN_ERROR'))
@@ -200,7 +223,7 @@ function runBitwardenCli(bin, args, { timeoutMs, signal, env }) {
     })
     const cleanup = () => {
       clearTimeout(timer)
-      signal?.removeEventListener?.('abort', onAbort)
+      for (const signal of live) signal.removeEventListener?.('abort', onAbort)
     }
     const finish = (error, value) => {
       if (settled) return
@@ -213,7 +236,7 @@ function runBitwardenCli(bin, args, { timeoutMs, signal, env }) {
       aborted = true
       killProcessTree(child)
     }
-    signal?.addEventListener?.('abort', onAbort, { once: true })
+    for (const signal of live) signal.addEventListener?.('abort', onAbort, { once: true })
     const timer = setTimeout(() => {
       timedOut = true
       killProcessTree(child)
@@ -293,13 +316,13 @@ export function createBitwardenDriver({
   const prefixRbw = Array.isArray(rbwBinArgs) ? rbwBinArgs.map(String) : []
   const baseEnv = () => {
     const extra = typeof env === 'function' ? env() : env
-    const next = { ...process.env }
+    // Copying the parent environment into a plain object makes lookups
+    // case-sensitive, so each name is written through a case-insensitive
+    // delete-first pass that keeps exactly one spelling per variable.
+    const next = {}
+    for (const [key, value] of Object.entries(process.env)) writeEnv(next, key, value)
     if (extra) {
-      for (const [key, value] of Object.entries(extra)) {
-        const existing = Object.keys(next).find(entry => entry.toUpperCase() === key.toUpperCase())
-        if (existing !== undefined && existing !== key) delete next[existing]
-        next[key] = value
-      }
+      for (const [key, value] of Object.entries(extra)) writeEnv(next, key, value)
     }
     return next
   }
@@ -310,6 +333,15 @@ export function createBitwardenDriver({
   let rbwDetached = false
   let disposed = false
   let sessionGeneration = 0
+  let generationAbort = new AbortController()
+  // Every session change aborts the generation that was current, which kills the
+  // CLI children started under it instead of leaving them running with the
+  // unlock secret in their environment.
+  const advanceGeneration = () => {
+    sessionGeneration += 1
+    generationAbort.abort()
+    generationAbort = new AbortController()
+  }
 
   const sessionIsCurrent = generation => !disposed && generation === sessionGeneration
   const sessionChangedError = () => disposed
@@ -322,29 +354,32 @@ export function createBitwardenDriver({
   }
   const abortError = () => cliError('Bitwarden CLI call was aborted.', 'ABORT_ERR')
 
-  const envSession = () => {
+  const envSession = (source = baseEnv()) => {
     if (suppressEnvSession) return ''
-    const value = baseEnv().BW_SESSION
+    const value = readEnv(source, 'BW_SESSION')
     return typeof value === 'string' ? value : ''
   }
-  const sessionOf = () => (memorySession !== '' ? memorySession : envSession())
+  const sessionOf = source => (memorySession !== '' ? memorySession : envSession(source))
 
   const childEnv = (extra = {}) => {
-    const next = { ...baseEnv(), ...extra }
-    const session = sessionOf()
-    if (session !== '') next.BW_SESSION = session
-    else delete next.BW_SESSION
+    const next = baseEnv()
+    const session = sessionOf(next)
+    // The master secret reaches only the unlock child that asks for it by name.
+    deleteEnv(next, MASTER_PASSWORD_ENV)
+    for (const [key, value] of Object.entries(extra)) writeEnv(next, key, value)
+    if (session !== '') writeEnv(next, 'BW_SESSION', session)
+    else deleteEnv(next, 'BW_SESSION')
     return next
   }
 
   const runBw = (args, options = {}) => runBitwardenCli(resolveBw(), [...prefixBw, ...args], {
     timeoutMs: options.timeoutMs ?? timeoutMs,
-    signal: options.signal,
+    signals: [options.signal, generationAbort.signal],
     env: childEnv(options.extraEnv),
   })
   const runRbw = (args, options = {}) => runBitwardenCli(resolveRbw(), [...prefixRbw, ...args], {
     timeoutMs: options.timeoutMs ?? timeoutMs,
-    signal: options.signal,
+    signals: [options.signal, generationAbort.signal],
     env: childEnv(options.extraEnv),
   })
 
@@ -541,7 +576,17 @@ export function createBitwardenDriver({
     return /^\d{6,8}$/.test(value) ? { ok: true, value } : undefined
   }
 
+  // An item id comes from the vault payload, never from the reference, so it is
+  // checked before it becomes a CLI argument: an option-looking id would turn
+  // `bw get totp <id>` into another command, and a non-string id breaks spawn.
+  function isSafeItemId(id) {
+    return typeof id === 'string' && id !== '' && !id.startsWith('-') && !hasControlChars(id)
+  }
+
   async function totpFor(backend, item, signal) {
+    if (!isSafeItemId(item?.id)) {
+      return { ok: false, error: cliError('Bitwarden item id is invalid.', 'BITWARDEN_INVALID_ITEM_ID') }
+    }
     try {
       const raw = backend === 'bw'
         ? await runBw(['get', 'totp', item.id], { signal })
@@ -562,6 +607,15 @@ export function createBitwardenDriver({
     if (parsed.length === 0) return new Map()
     if (disposed) throw cliError('Bitwarden driver is disposed.', 'BITWARDEN_DRIVER_DISPOSED')
     const generation = sessionGeneration
+    // A call aborted by a session change reports the change, not a caller abort.
+    const within = async promise => {
+      try {
+        return await promise
+      } catch (error) {
+        if (!sessionIsCurrent(generation)) throw sessionChangedError()
+        throw error
+      }
+    }
     const view = await status(normalized, { signal })
     if (!sessionIsCurrent(generation)) throw sessionChangedError()
     if (view.state !== 'ready') {
@@ -569,7 +623,7 @@ export function createBitwardenDriver({
       throw cliError(`Bitwarden is ${view.state}.`, code)
     }
     const backend = view.backend
-    const items = await listItems(backend, signal)
+    const items = await within(listItems(backend, signal))
     if (!sessionIsCurrent(generation)) throw sessionChangedError()
     const results = new Map()
     for (const entry of parsed) {
@@ -591,7 +645,7 @@ export function createBitwardenDriver({
       if (entry.field === 'totp' && !entry.custom) {
         let outcome = backend === 'rbw' ? directRbwTotp(item) : undefined
         if (outcome === undefined) {
-          outcome = await totpFor(backend, item, signal)
+          outcome = await within(totpFor(backend, item, signal))
           if (!sessionIsCurrent(generation)) throw sessionChangedError()
         }
         results.set(entry.reference, outcome)
@@ -603,7 +657,7 @@ export function createBitwardenDriver({
   }
 
   function clearSession() {
-    sessionGeneration += 1
+    advanceGeneration()
     memorySession = ''
     suppressEnvSession = true
   }
@@ -655,7 +709,7 @@ export function createBitwardenDriver({
   }
 
   function reset() {
-    sessionGeneration += 1
+    advanceGeneration()
     selection = null
     memorySession = ''
     suppressEnvSession = false
@@ -664,7 +718,7 @@ export function createBitwardenDriver({
 
   function dispose() {
     disposed = true
-    sessionGeneration += 1
+    advanceGeneration()
     memorySession = ''
     selection = null
     suppressEnvSession = false

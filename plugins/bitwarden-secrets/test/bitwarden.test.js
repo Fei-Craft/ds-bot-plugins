@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import * as bitwardenPlugin from '../index.js'
@@ -21,8 +21,10 @@ async function waitFor(predicate, timeoutMs = 3000) {
 function writeFakeCli(dir, kind) {
   const statePath = join(dir, `${kind}-state.json`)
   const logPath = join(dir, `${kind}-calls.jsonl`)
+  const finishedPath = join(dir, `${kind}-finished.jsonl`)
   const jsPath = join(dir, `fake-${kind}.mjs`)
   if (existsSync(logPath)) rmSync(logPath, { force: true })
+  if (existsSync(finishedPath)) rmSync(finishedPath, { force: true })
   writeFileSync(statePath, JSON.stringify({
     status: 'unlocked',
     serverUrl: 'https://vault.example.com',
@@ -39,10 +41,12 @@ import { appendFileSync, readFileSync } from 'node:fs'
 const state = JSON.parse(readFileSync(${JSON.stringify(statePath)}, 'utf8'))
 const args = process.argv.slice(2)
 const cmd = args[0]
-appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, masterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD === state.masterPassword }) + '\\n')
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, masterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD === state.masterPassword, hasMasterEnv: process.env.DS_BOT_BW_MASTER_PASSWORD !== undefined, hasSession: process.env.BW_SESSION !== undefined && process.env.BW_SESSION !== '' }) + '\\n')
 if (state.hangMs > 0) await new Promise(resolve => setTimeout(resolve, state.hangMs))
 const hang = state.hangMsFor?.[cmd] ?? 0
 if (hang > 0) await new Promise(resolve => setTimeout(resolve, hang))
+// Reaching this line means the call survived its hang: a killed child never gets here.
+appendFileSync(${JSON.stringify(finishedPath)}, JSON.stringify({ args }) + String.fromCharCode(10))
 
 if (args.includes('--version')) { process.stdout.write('2026.1.0\\n'); process.exit(0) }
 const isRbw = ${kind === 'rbw'}
@@ -89,11 +93,15 @@ process.stderr.write('unknown ' + args.join(' ')); process.exit(2)
     if (!existsSync(logPath)) return []
     return readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
   }
+  const finished = () => {
+    if (!existsSync(finishedPath)) return []
+    return readFileSync(finishedPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  }
   const setState = patch => {
     const cur = JSON.parse(readFileSync(statePath, 'utf8'))
     writeFileSync(statePath, JSON.stringify({ ...cur, ...patch }))
   }
-  return { bin: process.execPath, binArgs: [jsPath], statePath, logPath, calls, setState }
+  return { bin: process.execPath, binArgs: [jsPath], statePath, logPath, calls, finished, setState }
 }
 
 function bwItems() {
@@ -436,6 +444,9 @@ test('Bitwarden session generation discards late unlock, status and readBatch re
   fake.setState({ status: 'locked', hangMsFor: { unlock: 300 } })
   const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' } })
   const unlocking = driver.unlock({ backend: 'bw' }, 'fake-master-pass')
+  // A session change now kills the in-flight unlock at once, so the rejection is
+  // observed before lock() runs instead of becoming an unhandled rejection.
+  unlocking.catch(() => {})
   await waitFor(() => fake.calls().some(call => call.args[0] === 'unlock'))
   const locked = await driver.lock({ backend: 'bw' })
   assert.equal(locked.state, 'locked')
@@ -447,6 +458,7 @@ test('Bitwarden session generation discards late unlock, status and readBatch re
   fakeDispose.setState({ status: 'locked', hangMsFor: { unlock: 250 } })
   const disposedDriver = createBitwardenDriver({ bwBin: fakeDispose.bin, bwBinArgs: fakeDispose.binArgs, env: { BW_SESSION: '' } })
   const lateUnlock = disposedDriver.unlock({ backend: 'bw' }, 'fake-master-pass')
+  lateUnlock.catch(() => {})
   await waitFor(() => fakeDispose.calls().some(call => call.args[0] === 'unlock'))
   disposedDriver.dispose()
   await assert.rejects(() => lateUnlock, error => error.code === 'BITWARDEN_DRIVER_DISPOSED')
@@ -466,6 +478,7 @@ test('Bitwarden session generation discards late unlock, status and readBatch re
   statusDriver.reset()
   fakeStatus.setState({ hangMsFor: { list: 250 } })
   const reading = statusDriver.readBatch({ backend: 'bw' }, ['bw://My%20Vault%20Item/username'])
+  reading.catch(() => {})
   await waitFor(() => fakeStatus.calls().some(call => call.args[0] === 'list'))
   statusDriver.clearSession()
   await assert.rejects(() => reading, error => error.code === 'BITWARDEN_SESSION_CHANGED')
@@ -619,4 +632,146 @@ test('Bitwarden driver resolves the CLI through the merged injected env on Windo
   assert.equal(missing.state, 'unavailable')
   assert.equal(missing.code, 'BITWARDEN_CLI_NOT_FOUND')
   missingDriver.dispose()
+})
+
+test('findExecutable probes POSIX candidates by execute bit and expands the home directory', () => {
+  const probed = []
+  const shadow = join('/shadow', 'bw')
+  const real = join('/real', 'bw')
+  const found = findExecutable('bw', {
+    platform: 'linux',
+    env: { PATH: '/shadow:/real' },
+    isExecutable: path => { probed.push(path); return path === real },
+  })
+  assert.equal(found, real)
+  assert.equal(probed.includes(shadow), true, 'a non-executable file must not stop the search')
+
+  const home = join(homedir(), 'bin', 'bw')
+  assert.equal(findExecutable('~/bin/bw', { platform: 'linux', env: {}, isExecutable: path => path === home }), home)
+})
+
+test('the driver resolves a bare CLI name through the POSIX fallbacks and the home directory', { skip: process.platform === 'win32' }, async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-posix-'))
+  const previousHome = process.env.HOME
+  t.after(() => {
+    if (previousHome === undefined) delete process.env.HOME
+    else process.env.HOME = previousHome
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'locked' })
+  const home = join(dir, 'home')
+  const binDir = join(home, 'bin')
+  mkdirSync(binDir, { recursive: true })
+  const launcher = join(binDir, 'bw')
+  writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" "${fake.binArgs[0]}" "$@"\n`)
+  chmodSync(launcher, 0o755)
+  // A same-named file without the execute bit earlier in PATH must not shadow it.
+  const shadow = join(dir, 'shadow')
+  mkdirSync(shadow)
+  writeFileSync(join(shadow, 'bw'), 'not a program\n', { mode: 0o644 })
+  process.env.HOME = home
+
+  // A thin PATH, as when a desktop app starts without a login shell.
+  const bare = createBitwardenDriver({ bwBin: 'bw', env: { PATH: shadow, BW_SESSION: '' } })
+  assert.equal((await bare.status({ backend: 'bw' })).state, 'locked')
+  assert.equal(fake.calls().some(call => call.args[0] === 'status'), true)
+  bare.dispose()
+
+  const tilde = createBitwardenDriver({ bwBin: '~/bin/bw', env: { PATH: shadow, BW_SESSION: '' } })
+  assert.equal((await tilde.status({ backend: 'bw' })).state, 'locked')
+  tilde.dispose()
+})
+
+test('a mixed-case BW_SESSION is read, passed on and cleared case-insensitively', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-case-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({ status: 'unlocked' })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { bw_session: 'fake-session-key' } })
+  const ready = await driver.status({ backend: 'bw' })
+  assert.equal(ready.state, 'ready')
+  assert.equal(fake.calls().at(-1).hasSession, true)
+  const locked = await driver.lock({ backend: 'bw' })
+  assert.equal(locked.state, 'locked')
+  assert.equal(fake.calls().at(-1).hasSession, false, 'a mixed-case session must not survive clearSession')
+  driver.dispose()
+})
+
+test('only the unlock child receives the master secret environment variable', async (t) => {
+  for (const key of ['DS_BOT_BW_MASTER_PASSWORD', 'ds_bot_bw_master_password']) {
+    const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-master-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const fake = writeFakeCli(dir, 'bw')
+    fake.setState({ status: 'locked' })
+    const driver = createBitwardenDriver({
+      bwBin: fake.bin,
+      bwBinArgs: fake.binArgs,
+      env: { BW_SESSION: '', [key]: 'inherited-master' },
+    })
+    const locked = await driver.status({ backend: 'bw' })
+    assert.equal(locked.state, 'locked')
+    assert.equal(fake.calls().every(call => call.hasMasterEnv === false), true, `${key} must not reach a status child`)
+    const unlocked = await driver.unlock({ backend: 'bw' }, 'fake-master-pass')
+    assert.equal(unlocked.state, 'ready')
+    const unlockCall = fake.calls().find(call => call.args[0] === 'unlock')
+    assert.equal(unlockCall.hasMasterEnv, true)
+    assert.equal(unlockCall.masterEnv, true)
+    assert.equal(fake.calls().filter(call => call.args[0] === 'status').every(call => call.hasMasterEnv === false), true)
+    driver.dispose()
+  }
+})
+
+test('totpFor refuses an unsafe item id from the vault payload', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsb-bw-itemid-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const fake = writeFakeCli(dir, 'bw')
+  fake.setState({
+    status: 'unlocked',
+    items: [
+      { id: '--clipboard', name: 'Option' },
+      { id: '', name: 'Empty' },
+      { id: 42, name: 'Numeric' },
+      { id: 'bad\nid', name: 'Control' },
+      { id: 'safe-id', name: 'Safe' },
+    ],
+    totp: { 'safe-id': '123456' },
+  })
+  const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: 'fake-session-key' } })
+  const unsafe = ['bw://Option/totp', 'bw://Empty/totp', 'bw://Numeric/totp', 'bw://Control/totp']
+  const out = await driver.readBatch({ backend: 'bw' }, [...unsafe, 'bw://Safe/totp'])
+  for (const reference of unsafe) {
+    assert.equal(out.get(reference).ok, false, reference)
+    assert.equal(out.get(reference).error.code, 'BITWARDEN_INVALID_ITEM_ID', reference)
+  }
+  assert.equal(out.get('bw://Safe/totp').value, '123456')
+  const getCalls = fake.calls().filter(call => call.args[0] === 'get')
+  assert.equal(getCalls.length, 1)
+  assert.equal(getCalls[0].args.includes('--clipboard'), false, 'an option-looking id must never reach argv')
+  driver.dispose()
+})
+
+test('a session change kills the CLI children still running under the old generation', async (t) => {
+  const cases = [
+    { name: 'clearSession', act: driver => driver.clearSession(), code: 'BITWARDEN_SESSION_CHANGED' },
+    { name: 'reset', act: driver => driver.reset(), code: 'BITWARDEN_SESSION_CHANGED' },
+    { name: 'dispose', act: driver => driver.dispose(), code: 'BITWARDEN_DRIVER_DISPOSED' },
+  ]
+  for (const { name, act, code } of cases) {
+    const dir = mkdtempSync(join(tmpdir(), `dsb-bw-kill-${name}-`))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    const fake = writeFakeCli(dir, 'bw')
+    fake.setState({ status: 'locked', hangMsFor: { unlock: 5000 } })
+    const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' }, timeoutMs: 20_000 })
+    const started = Date.now()
+    const unlocking = driver.unlock({ backend: 'bw' }, 'fake-master-pass').then(() => null, error => error)
+    await waitFor(() => fake.calls().some(call => call.args[0] === 'unlock'))
+    act(driver)
+    const error = await unlocking
+    assert.equal(error?.code, code, name)
+    assert.equal(Date.now() - started < 4000, true, `${name} must abort the in-flight child instead of waiting for it`)
+    await new Promise(resolve => setTimeout(resolve, 500))
+    assert.equal(fake.finished().length, 0, `${name} must leave no child running`)
+    driver.dispose()
+  }
 })

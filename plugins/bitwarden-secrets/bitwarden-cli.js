@@ -1,7 +1,7 @@
 // Minimal cross-platform launcher for the Bitwarden CLI programs (bw / rbw).
 // The host's own CLI discovery module is private, so this plugin carries only what
 // it needs: PATH lookup and npm/pnpm .cmd shim unwrapping without a shell.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
 
@@ -10,6 +10,16 @@ const SCRIPT_EXT_RE = /\.(?:js|mjs|cjs)$/iu
 
 function isFile(path) {
   try { return statSync(path).isFile() } catch { return false }
+}
+
+function isExecutableFile(path) {
+  try {
+    if (!statSync(path).isFile()) return false
+    accessSync(path, constants.X_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function cleanPathEntry(raw) {
@@ -25,13 +35,21 @@ function envValue(env, name) {
   return found
 }
 
-export function findExecutable(name, { platform = process.platform, env = process.env, isFile: fileExists = isFile } = {}) {
+export function findExecutable(name, {
+  platform = process.platform,
+  env = process.env,
+  isFile: fileExists = isFile,
+  isExecutable: executable = isExecutableFile,
+} = {}) {
   const windows = platform === 'win32'
+  // A POSIX candidate must carry the execute bit, so a same-named data file in an
+  // earlier PATH entry cannot shadow the real CLI.
+  const probe = windows ? fileExists : executable
   const hasExtension = ALLOWED_EXT.includes(win32.extname(name).toLowerCase())
   if (name.includes('/') || name.includes('\\')) {
     if (windows && !hasExtension) return undefined
     const path = name.startsWith('~') ? join(homedir(), name.slice(1)) : name
-    return fileExists(path) ? path : undefined
+    return probe(path) ? path : undefined
   }
   const pathKey = Object.keys(env).filter(key => key.toUpperCase() === 'PATH').at(-1) ?? 'PATH'
   const dirs = (env[pathKey] ?? '').split(windows ? ';' : ':').map(cleanPathEntry).filter(Boolean)
@@ -47,7 +65,7 @@ export function findExecutable(name, { platform = process.platform, env = proces
   for (const dir of dirs) {
     for (const ext of extensions) {
       const path = pathJoin(dir, `${name}${ext}`)
-      if (fileExists(path)) return path
+      if (probe(path)) return path
     }
   }
   return undefined
