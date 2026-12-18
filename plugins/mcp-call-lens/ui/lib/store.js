@@ -1,9 +1,9 @@
 // The panel's copy of the host's call log.
 //
-// The host keeps a bounded in-memory buffer and answers newest first. A poll asks only
-// for what started since the newest entry the panel already holds, so a quiet panel
-// transfers a few entries rather than the whole buffer; a full read happens on the first
-// load, after the host restarts, and whenever a page came back truncated.
+// The host keeps a bounded in-memory buffer and numbers its entries in the order the calls
+// finish. A poll asks only for what it has not seen, so a quiet panel transfers a few
+// entries rather than the whole buffer; a full read happens on the first load, after the
+// host restarts, and whenever a page came back with a hole or cut short.
 
 import { normalizeEntry } from './stats.js'
 
@@ -28,6 +28,11 @@ export function createLogStore({ fullLimit = 2000, pageLimit = 500 } = {}) {
     return { since: meta.newestAt, limit: pageLimit }
   }
 
+  /** Whether the next read has to be a full one. */
+  function needsFull() {
+    return needFull
+  }
+
   /** Fold one host answer in and return the new snapshot. Throws on an answer it cannot read. */
   function merge(answer) {
     if (!isRecord(answer) || !Array.isArray(answer.entries)) {
@@ -36,22 +41,44 @@ export function createLogStore({ fullLimit = 2000, pageLimit = 500 } = {}) {
     const recorded = num(answer.recorded)
     const dropped = num(answer.dropped)
     const capacity = num(answer.capacity)
-    const restarted = meta !== null && (recorded < meta.recorded || dropped < meta.dropped || capacity !== meta.capacity)
-    if (needFull || meta === null || restarted) entries = new Map()
+    // The host holds the newest `capacity` entries: anything older than that is gone.
+    const floor = recorded - capacity
+    const previous = meta
+    const restarted = previous !== null && (recorded < previous.recorded || dropped < previous.dropped || capacity !== previous.capacity)
+    const full = needFull || previous === null || restarted
+    if (full) entries = new Map()
     for (const raw of answer.entries) {
       const entry = normalizeEntry(raw)
       if (entry !== null) entries.set(entry.id, entry)
     }
-    // The host holds the newest `capacity` entries: anything older than that is gone.
-    const floor = recorded - capacity
     for (const id of [...entries.keys()]) if (id <= floor) entries.delete(id)
-    needFull = num(answer.matched) > answer.entries.length
+
+    // A call that started before the cursor and finished after the last poll is older than
+    // `since`, so the page leaves its id out: a hole in the ids the host numbered since the
+    // last read. A hole, or a page the host cut short, means the next read is a full one.
+    let hole = false
+    if (!full) {
+      const from = Math.max(previous.recorded, floor)
+      const fresh = new Set()
+      for (const raw of answer.entries) {
+        if (Number.isInteger(raw?.id) && raw.id > from && raw.id <= recorded) fresh.add(raw.id)
+      }
+      hole = fresh.size < Math.max(0, recorded - from)
+    }
+    needFull = hole || num(answer.matched) > answer.entries.length
+
+    // The host's newest start time is that of the call that finished last, which can be
+    // older than one the panel already holds. The cursor never goes back.
+    let newest = Number.isFinite(answer.newestAt) ? answer.newestAt : null
+    if (!restarted) {
+      for (const entry of entries.values()) if (newest === null || entry.startedAt > newest) newest = entry.startedAt
+    }
     meta = {
       capacity,
       recorded,
       dropped,
       oldestAt: Number.isFinite(answer.oldestAt) ? answer.oldestAt : null,
-      newestAt: Number.isFinite(answer.newestAt) ? answer.newestAt : null,
+      newestAt: newest,
     }
     return snapshot('ready', null)
   }
@@ -64,5 +91,5 @@ export function createLogStore({ fullLimit = 2000, pageLimit = 500 } = {}) {
     return snapshot(status, message)
   }
 
-  return { request, merge, fail, get snapshot() { return last } }
+  return { request, needsFull, merge, fail, get snapshot() { return last } }
 }

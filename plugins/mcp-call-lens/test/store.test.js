@@ -50,6 +50,30 @@ test('entries the host has dropped leave the panel too', () => {
   assert.deepEqual(small.merge(answer([raw(4)], { capacity: 3, recorded: 4, dropped: 1 })).entries.map(entry => entry.id), [4, 3, 2])
 })
 
+test('a call that started earlier and finished later leaves a hole, and a hole asks for a full read', () => {
+  const store = createLogStore()
+  store.merge(answer([raw(1, { startedAt: 1002 })], { newestAt: 1002 }))
+  // The host now holds id 2, which started at 1000 and finished after the last poll, and
+  // id 3, which started at 9100. The page carries only id 3: id 2 is older than the cursor.
+  const page = store.merge(answer([raw(3, { startedAt: 9100 })], { recorded: 3, matched: 1, oldestAt: 1000, newestAt: 9100 }))
+  assert.deepEqual(page.entries.map(entry => entry.id), [3, 1])
+  assert.equal(store.needsFull(), true)
+  assert.deepEqual(store.request(), { limit: 2000 })
+
+  const full = store.merge(answer([raw(1, { startedAt: 1002 }), raw(2, { startedAt: 1000 }), raw(3, { startedAt: 9100 })], { recorded: 3, matched: 3, oldestAt: 1000, newestAt: 9100 }))
+  assert.equal(store.needsFull(), false)
+  assert.deepEqual(full.entries.map(entry => entry.id), [3, 1, 2])
+  assert.deepEqual(store.request(), { since: 9100, limit: 500 })
+})
+
+test('a page whose newest start is older than one the panel holds does not move the cursor back', () => {
+  const store = createLogStore()
+  store.merge(answer([raw(1, { startedAt: 5000 })], { newestAt: 5000 }))
+  const snapshot = store.merge(answer([raw(2, { startedAt: 4000 }), raw(1, { startedAt: 5000 })], { recorded: 2, matched: 2, newestAt: 4000 }))
+  assert.equal(snapshot.meta.newestAt, 5000)
+  assert.deepEqual(store.request(), { since: 5000, limit: 500 })
+})
+
 test('a truncated page asks for a full read next time', () => {
   const store = createLogStore()
   store.merge(answer([raw(1)]))

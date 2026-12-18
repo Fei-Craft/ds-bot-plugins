@@ -64,9 +64,17 @@ export function createPanel(React, { call, getKit = () => null, now = () => Date
       const mine = ++seq.current
       const store = storeRef.current
       try {
-        const answer = await call(ENDPOINT, store.request())
+        let answer = await call(ENDPOINT, store.request())
         if (!alive.current || mine !== seq.current) return
-        setSnapshot(store.merge(answer))
+        let merged = store.merge(answer)
+        // A page with a hole in it, or one the host cut short, is followed by a full read
+        // in the same round, so a manual Refresh never leaves the panel with a gap.
+        if (store.needsFull()) {
+          answer = await call(ENDPOINT, store.request())
+          if (!alive.current || mine !== seq.current) return
+          merged = store.merge(answer)
+        }
+        setSnapshot(merged)
         // The chart kit belongs to another plugin, which may load after this one.
         const next = getKit()
         setKit(previous => (previous === next ? previous : next))
@@ -112,6 +120,12 @@ export function createPanel(React, { call, getKit = () => null, now = () => Date
           `${formatCount(totals.calls)} calls in ${timeWindow.label.toLowerCase()}`,
           meta === null ? '' : ` \u00b7 host buffer ${formatCount(Math.min(meta.recorded, meta.capacity))}/${formatCount(meta.capacity)}`,
           meta !== null && meta.dropped > 0 ? ` \u00b7 ${formatCount(meta.dropped)} dropped` : '')
+
+    // The server filter stays visible and removable whatever the window holds, so a
+    // server that has no calls in the current window can never strand the filter.
+    const filterBar = server === null ? null : h('div', { className: 'mcl-chips', role: 'group', 'aria-label': 'Active filter' },
+      h('span', { className: 'mcl-badge' }, `Server: ${server}`),
+      h('button', { type: 'button', className: 'mcl-btn', onClick: () => setServer(null) }, 'Show all'))
 
     const kpi = (label, value) => h('div', { className: 'mcl-kpi' },
       h('div', { className: 'mcl-kpi-label' }, label),
@@ -159,8 +173,7 @@ export function createPanel(React, { call, getKit = () => null, now = () => Date
 
     const serverTable = servers.length === 0 ? null : h('section', { className: 'mcl-section', 'aria-label': 'Servers' },
       h('div', { className: 'mcl-section-head' },
-        h('h3', { className: 'mcl-section-title' }, 'Servers'),
-        server === null ? null : h('button', { type: 'button', className: 'mcl-btn', onClick: () => setServer(null) }, 'Show all')),
+        h('h3', { className: 'mcl-section-title' }, 'Servers')),
       h('div', { className: 'mcl-table', role: 'table' },
         h('div', { className: 'mcl-tr', 'data-head': 'true', role: 'row' },
           h('span', { className: 'mcl-td-name', role: 'columnheader' }, 'Server'),
@@ -251,6 +264,7 @@ export function createPanel(React, { call, getKit = () => null, now = () => Date
           onClick: () => setWindowId(entry.id),
         }, entry.label))),
       status,
+      filterBar,
       // Without the endpoint there is nothing to show but the note.
       snapshot.status === 'unsupported' ? null : h(Fragment, null, kpis, alertList, chartSection, serverTable, toolTable, callList),
       h('div', { className: 'mcl-foot' },

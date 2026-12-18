@@ -184,14 +184,14 @@ test('createApi turns a refusal, an HTTP error, a foreign body and a hang into e
   await assert.rejects(hanging(ENDPOINT, {}), error => error.code === 'timeout')
 })
 
-test('apply mounts the panel styles and injects into the sidebar slot', () => {
+test('apply mounts the panel styles and injects into the sidebar slot, and unloading takes both down', () => {
   const styles = []
-  let stopped = false
+  const stopped = []
   const ctx = {
     get: name => (name === 'react' ? { createElement: () => ({}) } : undefined),
-    style: css => { styles.push(css); return () => {} },
+    style: css => { styles.push(css); return () => stopped.push('style') },
     slots: {
-      inject: () => { return () => { stopped = true } },
+      inject: () => () => stopped.push('slot'),
       register: () => () => {},
     },
   }
@@ -199,7 +199,7 @@ test('apply mounts the panel styles and injects into the sidebar slot', () => {
   assert.equal(styles.length, 1)
   assert.match(styles[0], /\.mcl-root/)
   stop()
-  assert.equal(stopped, true)
+  assert.deepEqual(stopped, ['slot', 'style'])
 })
 
 test('the injected callback registers the tab with its label, icon and width', () => {
@@ -284,6 +284,49 @@ test('a server, failures only, the search and the window narrow what the panel s
   button(tree, '5 min').props.onClick()
   tree = await runtime.settle()
   assert.match(textOf(tree), /3 calls in 5 min/)
+})
+
+test('a page with a hole in it is followed by a full read in the same round', async () => {
+  const host = createHost()
+  const { runtime } = panelOn(host)
+  await runtime.settle()
+  host.take().resolve(answer())
+  let tree = await runtime.settle()
+
+  button(tree, 'Refresh').props.onClick()
+  const page = host.take()
+  assert.deepEqual(page.payload, { since: NOW - 30_000, limit: 500 })
+  // The host has ids 4 and 5 the page does not carry: a slow call that started before the
+  // cursor, and one the page was cut short of.
+  page.resolve(answer([ENTRIES[0]], { recorded: 5, matched: 1, newestAt: NOW - 10_000 }))
+  await runtime.settle()
+
+  const full = host.take()
+  assert.deepEqual(full.payload, { limit: 2000 })
+  full.resolve(answer([...ENTRIES, { ...ENTRIES[1], id: 4, tool: 'browser_snapshot', startedAt: NOW - 120_000, durationMs: 12_000 }], { recorded: 5, matched: 4 }))
+  tree = await runtime.settle()
+  assert.match(textOf(tree), /4 calls in 24 hours/)
+  assert.match(textOf(tree), /playwright \/ browser_snapshot is slow/)
+})
+
+test('a server filter stays visible and removable when the window no longer holds that server', async () => {
+  const host = createHost()
+  const { runtime } = panelOn(host)
+  await runtime.settle()
+  host.take().resolve(answer([...ENTRIES, { id: 4, server: 'mail', tool: 'send', startedAt: NOW - 3 * 3_600_000, durationMs: 300, status: 'ok', argKeys: [], argBytes: 10, resultBytes: 20 }], { recorded: 4 }))
+  let tree = await runtime.settle()
+
+  button(tree, 'mail').props.onClick()
+  button(tree, '1 hour').props.onClick()
+  tree = await runtime.settle()
+  assert.match(textOf(tree), /Server: mail/)
+  assert.match(textOf(tree), /0 calls in 1 hour/)
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Show all').length, 1)
+
+  button(tree, 'Show all').props.onClick()
+  tree = await runtime.settle()
+  assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Show all').length, 0)
+  assert.match(textOf(tree), /3 calls in 1 hour/)
 })
 
 test('a call opens to show its sizes, argument names and failure class, and never a value', async () => {
