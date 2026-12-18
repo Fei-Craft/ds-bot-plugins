@@ -43,7 +43,7 @@ for (const branch of branches) {
     if (!hash) continue
     for (const n of refsIn(`${subject}\n${body}`)) {
       const list = commitRefs.get(n) ?? []
-      if (list.length < 3 && !list.some(item => item.startsWith(hash))) list.push(`${hash} (${branch.slice(7)}) ${subject.slice(0, 90)}`)
+      if (list.length < 3 && !list.some(item => item.startsWith(hash))) list.push(`${hash} (${branch}) ${subject.slice(0, 90)}`)
       commitRefs.set(n, list)
     }
   }
