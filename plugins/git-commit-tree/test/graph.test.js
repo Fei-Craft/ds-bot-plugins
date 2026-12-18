@@ -57,6 +57,19 @@ test('a parent that points back up the window is dropped, not followed', () => {
   assert.equal(graph.edges.some((edge) => edge.fromHash === 'c2' && edge.toHash === 'c1'), false)
 })
 
+test('a half-row padding puts every lane path on a row centre', () => {
+  const rowHeight = 34
+  const graph = buildGraph(hostCommits, { rowHeight, topPadding: rowHeight / 2, bottomPadding: rowHeight / 2 })
+  const ys = graph.rows.map((row) => row.y)
+  assert.deepEqual(ys, [17, 51, 85, 119])
+  assert.equal(graph.height, hostCommits.length * rowHeight)
+  assert.ok(graph.paths.length > 0)
+  for (const path of graph.paths) {
+    const fromY = Number(path.path.split(' ')[2])
+    assert.ok(ys.includes(fromY), `a lane path starts at ${fromY}, which is not a row centre`)
+  }
+})
+
 test('buildGraph accepts an empty log', () => {
   const graph = buildGraph([])
   assert.deepEqual(graph.rows, [])

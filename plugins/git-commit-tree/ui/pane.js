@@ -90,7 +90,10 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
 
     const [repo, setRepo] = useState(null)
     const [root, setRoot] = useState('')
-    const [repoSession, setRepoSession] = useState('')
+    // Which session the current root was resolved for. `undefined` until git-repo has
+    // answered, then exactly the `session` value it was asked with, so an empty session
+    // compares equal once it is resolved and never before.
+    const [repoSession, setRepoSession] = useState(undefined)
     const [repoError, setRepoError] = useState('')
     const [repoToken, setRepoToken] = useState(0)
 
@@ -134,12 +137,14 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
       previousSession.current = session
       epoch.current += 1
       setRepo(null)
-      setRepoSession('')
+      setRepoSession(undefined)
       setRoot('')
       setCommits([])
       setOffset(0)
       setHasMore(false)
+      setListError('')
       setSelected('')
+      setHover('')
       setDetail(null)
       setDetailState('idle')
       setLoading(true)
@@ -154,13 +159,13 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
           if (!alive) return
           setRepo(answer ?? null)
           setRoot(answer?.root ?? '')
-          setRepoSession(session ?? '')
+          setRepoSession(session)
         })
         .catch((error) => {
           if (!alive) return
           setRepo(null)
           setRoot('')
-          setRepoSession('')
+          setRepoSession(undefined)
           setRepoError(messageOf(error))
         })
       return () => { alive = false }
@@ -214,6 +219,9 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
     }, [root])
 
     useEffect(() => {
+      // A sha is only meaningful in the repository it came from, and the frame right
+      // after a switch still carries the old selection: never ask the new session for it.
+      if (!root || repoSession !== session) return undefined
       if (!selected) {
         setDetail(null)
         setDetailState('idle')
@@ -241,7 +249,7 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
           setDetailError(messageOf(error))
         })
       return () => { alive = false }
-    }, [call, selected, session, root, detailToken])
+    }, [call, selected, session, root, repoSession, detailToken])
 
     const loadMore = useCallback(async () => {
       if (!root || loadingMore || !hasMore) return
@@ -276,7 +284,16 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
         const repoAnswer = await call('git-repo', { sessionId: session, path: null })
         if (!mounted.current || epoch.current !== mine) return
         setRepo(repoAnswer ?? null)
-        setRoot(repoAnswer?.root ?? '')
+        const nextRoot = repoAnswer?.root ?? ''
+        if (nextRoot !== root) {
+          // The working folder moved to another repository. Nothing from the old one may
+          // stay selected, and the list effect reads the first page on its own.
+          setSelected('')
+          setDetail(null)
+          setDetailState('idle')
+          setRoot(nextRoot)
+          return
+        }
         const answer = await fetchPage(0, Math.min(MAX_LIMIT, Math.max(PAGE_LIMIT, commits.length)))
         if (!mounted.current || epoch.current !== mine) return
         const rows = answer?.commits ?? []
@@ -298,7 +315,16 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
     }, [interval, visible, active, refresh])
 
     const graph = useMemo(
-      () => (commits.length > 0 ? buildGraph(commits, { rowHeight: ROW_HEIGHT, laneGap: LANE_GAP, lanePadding: LANE_PADDING }) : EMPTY_GRAPH),
+      () => (commits.length > 0
+        ? buildGraph(commits, {
+          rowHeight: ROW_HEIGHT,
+          laneGap: LANE_GAP,
+          lanePadding: LANE_PADDING,
+          // Half a row above and below, so every lane path ends where its dot sits.
+          topPadding: ROW_HEIGHT / 2,
+          bottomPadding: ROW_HEIGHT / 2,
+        })
+        : EMPTY_GRAPH),
       [commits],
     )
     const buckets = useMemo(() => bucketByDay(commits, { days: 14 }), [commits])
@@ -484,7 +510,7 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
     }
 
     const renderGraph = () => {
-      const height = graph.height + ROW_HEIGHT
+      const height = commits.length > 0 ? graph.height : 0
       return h('div', {
         className: 'gct-graph-wrap',
         'data-hover': hover ? 'true' : 'false',
@@ -507,7 +533,7 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
         className: `gct-dot gct-lane-${laneColorIndex(row.laneIndex)}`,
         'data-selected': row.hash === selected ? 'true' : 'false',
         cx: row.x,
-        cy: row.y + ROW_HEIGHT / 2,
+        cy: row.y,
         r: 4,
       }))),
       h('ul', {

@@ -433,10 +433,75 @@ test('switching the Session drops the old repository, its list and its cached de
   const logs = pane.calls.filter(entry => entry.endpoint === 'git-log')
   assert.equal(logs.length, 2, 'one page per Session, and none for the old root under the new Session')
   assert.equal(logs[1].payload.sessionId, 'b')
+  assert.deepEqual(
+    pane.calls.filter(entry => entry.endpoint === 'git-commit').map(entry => entry.payload.sessionId),
+    ['a'],
+    'the new Session is never asked for the old sha',
+  )
   assert.equal(textOf(findAll(tree, byClass('gct-root-line'))[0]), REPO_B.root)
   assert.ok(textOf(tree).includes('chore: other repository'))
   assert.ok(!textOf(tree).includes('A longer body.'), "the other repository's detail is not shown")
   assert.ok(textOf(tree).includes('选择一条提交查看详情'), 'nothing stays selected across the switch')
+  pane.unmount()
+})
+
+test('a pane without a session still reads the team repository', async () => {
+  const pane = mount({ sessionId: null, visible: true, active: true }, answers())
+  const tree = await settle(pane)
+
+  assert.deepEqual(pane.calls.map(entry => entry.endpoint), ['git-repo', 'git-log'])
+  assert.equal(findAll(tree, node => node.props?.role === 'option').length, 2)
+  assert.equal(textOf(findAll(tree, byClass('gct-root-line'))[0]), REPO.root)
+  pane.unmount()
+})
+
+test('the lane canvas draws every dot on its row centre', async () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, answers())
+  const tree = await settle(pane)
+
+  const dots = findAll(tree, hasClass('gct-dot'))
+  assert.deepEqual(dots.map(dot => dot.props.cy), [17, 51], 'one dot per row, on the row centre')
+  assert.equal(findAll(tree, byClass('gct-canvas'))[0].props.height, 68, 'the canvas is exactly as tall as its rows')
+
+  const centres = new Set(dots.map(dot => dot.props.cy))
+  const paths = findAll(tree, hasClass('gct-path'))
+  assert.ok(paths.length > 0, 'the lane canvas has paths')
+  for (const path of paths) {
+    const fromY = Number(path.props.d.split(' ')[2])
+    assert.ok(centres.has(fromY), `a lane path starts at ${fromY}, which is not a row centre`)
+  }
+  pane.unmount()
+})
+
+test('a refresh that finds another repository leaves the reading to the list', async () => {
+  let repos = 0
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': () => (repos++ === 0 ? REPO : REPO_B),
+    'git-log': payload => ({
+      root: REPO.root, ref: payload.ref, limit: payload.limit, offset: payload.offset, hasMore: false, commits: COMMITS,
+    }),
+    'git-commit': DETAIL,
+  })
+  let tree = await settle(pane)
+  findAll(tree, node => node.props?.role === 'option')[0].props.onClick({})
+  tree = await settle(pane)
+  const pagesBefore = pane.calls.filter(entry => entry.endpoint === 'git-log').length
+
+  findAll(tree, node => node.props?.['aria-label'] === '刷新')[0].props.onClick({})
+  tree = await settle(pane)
+
+  assert.equal(
+    pane.calls.filter(entry => entry.endpoint === 'git-log').length,
+    pagesBefore + 1,
+    'the list effect reads the first page once; the refresh does not read it again',
+  )
+  assert.equal(
+    pane.calls.filter(entry => entry.endpoint === 'git-commit').length,
+    1,
+    'the old sha is never asked for in the new repository',
+  )
+  assert.equal(textOf(findAll(tree, byClass('gct-root-line'))[0]), REPO_B.root)
+  assert.ok(textOf(tree).includes('选择一条提交查看详情'), 'nothing stays selected')
   pane.unmount()
 })
 
