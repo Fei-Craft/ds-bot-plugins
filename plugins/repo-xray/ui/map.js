@@ -20,9 +20,10 @@ function tint(color, share) {
   return `color-mix(in srgb, ${color} ${share}%, transparent)`
 }
 
-function tileBackground(tile) {
+export function tileBackground(tile) {
   if (tile.lens === 'owner') {
-    const tone = tile.tone !== null && tile.tone >= 0 ? OWNER_TONES[tile.tone] : null
+    // Only the first five owners have a colour, as the legend shows; the rest keep the default.
+    const tone = tile.tone !== null && tile.tone >= 0 ? (OWNER_TONES[tile.tone] ?? null) : null
     return tone === null ? undefined : tint(tone, 42)
   }
   return tile.value === null ? undefined : tint('var(--bt-accent, #4d6bfe)', Math.round(12 + tile.value * 58))
@@ -37,26 +38,28 @@ function tileTitle(tile) {
 }
 
 export function createCodeMap(React, { parts }) {
-  const { createElement: h, Fragment, useLayoutEffect, useMemo, useRef, useState } = React
+  const { createElement: h, Fragment, useLayoutEffect, useMemo, useState } = React
   const { Chips, Failure, FileRow, Note, Section, Skeleton } = parts
 
   // The sidebar is resizable, and what fits in a tile depends on its width in pixels.
+  // The box is held in state, so every node the map draws is measured and observed, including
+  // the one a drill-down builds after its answer arrives.
   function useWidth() {
-    const box = useRef(null)
+    const [node, setNode] = useState(null)
     const [width, setWidth] = useState(0)
     useLayoutEffect(() => {
-      const node = box.current
+      if (node === null) return undefined
       const measure = () => setWidth(current => {
-        const next = Math.round(node?.clientWidth ?? 0)
+        const next = Math.round(node.clientWidth ?? 0)
         return current === next ? current : next
       })
       measure()
-      if (node === null || typeof ResizeObserver !== 'function') return undefined
+      if (typeof ResizeObserver !== 'function') return undefined
       const observer = new ResizeObserver(measure)
       observer.observe(node)
       return () => observer.disconnect()
-    }, [])
-    return [box, width]
+    }, [node])
+    return [setNode, width]
   }
 
   function tileNode(tile, width, height, { view, onView, onOpenFile }) {
@@ -109,7 +112,7 @@ export function createCodeMap(React, { parts }) {
   }
 
   return function CodeMap({ state, view, lens, onView, onLens, onOpenFile, onRetry }) {
-    const [box, width] = useWidth()
+    const [bindBox, width] = useWidth()
     const model = useMemo(() => mapModel(state.value, lens), [state.value, lens])
     const pixels = width === 0 ? 320 : width
     const height = width === 0 ? 240 : Math.min(420, Math.max(180, Math.round(width * 0.8)))
@@ -159,7 +162,7 @@ export function createCodeMap(React, { parts }) {
         `${count(model.totals.bug)} fixes`,
         model.totals.delChurn > 0 ? `${count(model.totals.delChurn)} more in files that left HEAD` : null,
       ].filter(Boolean).join(' · ')),
-      h('div', { className: 'drx-map', ref: box, style: { height: `${height}px` } },
+      h('div', { className: 'drx-map', ref: bindBox, style: { height: `${height}px` } },
         placed.map(tile => tileNode(tile, pixels, height, actions))),
       h('div', { className: 'drx-legend' }, legend(model)),
       h('div', { className: 'drx-sub' }, lensHint(lens)),

@@ -73,6 +73,11 @@ test('a person model names the root folder and keeps the history', () => {
   assert.equal(personModel({ name: '' }), null)
 })
 
+test('a person model names the root folder whichever label the host sends', () => {
+  assert.deepEqual(personModel({ name: 'Ada', dirs: [['(root)', 2], ['src', 7]] }).dirs, [{ name: 'Repository root', n: 2 }, { name: 'src', n: 7 }])
+  assert.deepEqual(personModel({ name: 'Ada', dirs: [['（根目录）', 2], ['src', 7]] }).dirs, [{ name: 'Repository root', n: 2 }, { name: 'src', n: 7 }])
+})
+
 test('search keeps the files and the people the host matched', () => {
   assert.deepEqual(searchModel({ files: [{ path: 'src/a.js', count: 7, exists: true }, { count: 1 }], people: [{ name: 'Ada', commits: 9, bot: false }, {}] }), {
     files: [{ path: 'src/a.js', count: 7, exists: true }],

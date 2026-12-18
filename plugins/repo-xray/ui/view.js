@@ -1,6 +1,7 @@
 // The panel: a sidebar view over the host's read-only repo-analysis endpoints.
 // It uses only the hooks the host hands a UI plugin (ctx.get('react')).
 
+import { CANCELLED } from './api.js'
 import { createParts } from './parts.js'
 import { createOverview } from './overview.js'
 import { createCodeMap } from './map.js'
@@ -37,29 +38,45 @@ export function createRepoXray(React, { api, charts, kit }) {
   const { Risk, People, Search, Tech } = createLists(React, { parts })
   const { FileDetail, PersonDetail } = createDetail(React, { charts, kit, parts })
 
-  // One request per key: an answer for an older key never lands, and the value of a key
-  // that is no longer current is never shown.
+  // One request per key: an answer for an older key never lands, the value of a key that is no
+  // longer current is never shown, and a request nobody waits for is cancelled, so the host stops
+  // the git work behind it instead of finishing a build for a folder the user has left.
   function useRequest(key, runner, enabled) {
     const [state, setState] = useState({ key, phase: 'idle', value: undefined, error: null })
     const seq = useRef(0)
     const alive = useRef(true)
+    const flight = useRef(null)
     useEffect(() => {
       alive.current = true
-      return () => { alive.current = false }
+      return () => { alive.current = false; flight.current?.abort() }
     }, [])
     const run = useCallback(() => {
+      flight.current?.abort()
+      const controller = new AbortController()
+      flight.current = controller
       const mine = ++seq.current
       setState({ key, phase: 'loading', value: undefined, error: null })
-      return Promise.resolve().then(runner).then(
+      return Promise.resolve().then(() => runner(controller.signal)).then(
         value => { if (alive.current && mine === seq.current) setState({ key, phase: 'ok', value, error: null }) },
-        error => { if (alive.current && mine === seq.current) setState({ key, phase: 'error', value: undefined, error }) })
+        error => {
+          // A cancelled request is not an answer: it never becomes a state of its own.
+          if (!alive.current || mine !== seq.current || error?.code === CANCELLED) return
+          setState({ key, phase: 'error', value: undefined, error })
+        })
     }, [key, runner])
-    useEffect(() => { if (enabled) run() }, [run, enabled])
+    useEffect(() => {
+      if (!enabled) return undefined
+      run()
+      return () => flight.current?.abort()
+    }, [run, enabled])
     if (!enabled) return [{ key, phase: 'idle', value: undefined, error: null }, run]
     return [state.key === key ? state : { key, phase: 'loading', value: undefined, error: null }, run]
   }
 
   return function RepoXray({ sessionId = '', visible = true }) {
+    // The host may hand over null when no conversation is selected; the default only covers undefined.
+    const session = String(sessionId ?? '')
+    const active = visible && session !== ''
     const [nonce, setNonce] = useState(0)
     const [tag, setTag] = useState('')
     const [tab, setTab] = useState('overview')
@@ -75,47 +92,48 @@ export function createRepoXray(React, { api, charts, kit }) {
       return () => clearTimeout(timer)
     }, [query])
 
-    const loadRepos = useCallback(() => api.repos(sessionId), [api, sessionId])
-    const [reposState, reloadRepos] = useRequest(`${sessionId}:repos:${nonce}`, loadRepos, visible)
+    const loadRepos = useCallback(signal => api.repos(session, signal), [api, session])
+    const [reposState, reloadRepos] = useRequest(`${session}:repos:${nonce}`, loadRepos, active)
     const repos = useMemo(() => normalizeRepos(reposState.value), [reposState.value])
     const repo = useMemo(() => pickRepo(repos.repos, tag), [repos.repos, tag])
     const currentTag = repo?.tag ?? ''
     const hasCommits = repo !== null && repo.commits > 0
-    const ready = visible && hasCommits
+    const ready = active && hasCommits
     const open = detail !== null && detail.tag === currentTag && hasCommits ? detail : null
     const filePath = open?.kind === 'file' ? open.path : ''
     const personName = open?.kind === 'person' ? open.name : ''
     const mapView = view.tag === currentTag ? view : { tag: currentTag, focus: '', size: view.size, range: view.range }
     const inTab = id => ready && open === null && tab === id
 
-    const loadReport = useCallback(() => api.report(sessionId, currentTag), [api, sessionId, currentTag])
+    const loadReport = useCallback(signal => api.report(session, currentTag, signal), [api, session, currentTag])
     const [reportState, reloadReport] = useRequest(`${currentTag}:report:${nonce}`, loadReport, ready)
 
-    const loadMap = useCallback(() => api.map(sessionId, currentTag, {
+    const loadMap = useCallback(signal => api.map(session, currentTag, {
       focus: mapView.focus,
       size: mapView.size,
       range: mapView.range,
       maxBlocks: MAP_BLOCKS,
-    }), [api, sessionId, currentTag, mapView.focus, mapView.size, mapView.range])
+    }, signal), [api, session, currentTag, mapView.focus, mapView.size, mapView.range])
     const [mapState, reloadMap] = useRequest(`${currentTag}:map:${mapView.focus}:${mapView.size}:${mapView.range}:${nonce}`, loadMap, inTab('map'))
 
-    const loadTech = useCallback(() => api.tech(sessionId, currentTag), [api, sessionId, currentTag])
+    const loadTech = useCallback(signal => api.tech(session, currentTag, signal), [api, session, currentTag])
     const [techState, reloadTech] = useRequest(`${currentTag}:tech:${nonce}`, loadTech, inTab('stack'))
 
-    const loadSearch = useCallback(() => api.search(sessionId, currentTag, typed, 20), [api, sessionId, currentTag, typed])
+    const loadSearch = useCallback(signal => api.search(session, currentTag, typed, 20, signal), [api, session, currentTag, typed])
     const [searchState, reloadSearch] = useRequest(`${currentTag}:search:${typed}:${nonce}`, loadSearch, inTab('search') && typed !== '')
 
-    const loadFile = useCallback(() => api.file(sessionId, currentTag, filePath), [api, sessionId, currentTag, filePath])
-    const [fileState, reloadFile] = useRequest(`${currentTag}:file:${filePath}:${nonce}`, loadFile, filePath !== '')
+    const loadFile = useCallback(signal => api.file(session, currentTag, filePath, signal), [api, session, currentTag, filePath])
+    const [fileState, reloadFile] = useRequest(`${currentTag}:file:${filePath}:${nonce}`, loadFile, active && filePath !== '')
 
-    const loadPerson = useCallback(() => api.person(sessionId, currentTag, personName), [api, sessionId, currentTag, personName])
-    const [personState, reloadPerson] = useRequest(`${currentTag}:person:${personName}:${nonce}`, loadPerson, personName !== '')
+    const loadPerson = useCallback(signal => api.person(session, currentTag, personName, signal), [api, session, currentTag, personName])
+    const [personState, reloadPerson] = useRequest(`${currentTag}:person:${personName}:${nonce}`, loadPerson, active && personName !== '')
 
     const openFile = useCallback(path => setDetail({ kind: 'file', path, tag: currentTag }), [currentTag])
     const openPerson = useCallback(name => setDetail({ kind: 'person', name, tag: currentTag }), [currentTag])
     const showMap = useCallback(next => setView({ ...next, tag: currentTag }), [currentTag])
 
     function content() {
+      if (session === '') return h(Note, null, 'No conversation is selected, so there is no repository to analyse.')
       if (reposState.phase === 'error') return h(Failure, { error: reposState.error, onRetry: reloadRepos })
       if (reposState.phase !== 'ok') return h(Skeleton, { rows: 4 })
       if (!repos.gitAvailable) return h(Note, null, 'Git is not available on this host, so no repository can be read.')

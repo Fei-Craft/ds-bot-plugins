@@ -1,5 +1,6 @@
 // Small presentational pieces every section shares.
 
+import { CANCELLED } from './api.js'
 import { baseName, clamp01, dirName, textOf } from './lib/format.js'
 
 export function createParts(React) {
@@ -14,9 +15,22 @@ export function createParts(React) {
     return h('div', { className: 'drx-note', 'data-tone': tone, role }, ...[].concat(children))
   }
 
-  // The host refuses with `empty` when a repository has no commits; that is a state, not a failure.
+  // A repository without commits reaches the panel as `bot/invalid` from the git branch and as
+  // `bot/refused` from the model branch, both carrying the host's own sentence.
+  const EMPTY_REPO = /no commits yet/i
+  // A read that was cancelled, that ran out of time or that the host refused for its size is a
+  // state of the request, not something to alarm the user about.
+  const PLAIN_CODES = new Set([CANCELLED, 'bot/aborted', 'bot/timeout', 'bot/too-large'])
+
+  function isEmptyRepo(error) {
+    const code = error?.code
+    if (code === 'empty') return true
+    return (code === 'bot/invalid' || code === 'bot/refused') && EMPTY_REPO.test(textOf(error))
+  }
+
   function Failure({ error, onRetry }) {
-    if (error?.code === 'empty') return h(Note, null, 'This repository has no commits yet.')
+    if (isEmptyRepo(error)) return h(Note, null, 'This repository has no commits yet.')
+    if (PLAIN_CODES.has(error?.code)) return h(Note, null, textOf(error))
     return h(Note, { tone: 'warn', role: 'alert' },
       textOf(error),
       onRetry === undefined ? null : h('button', { type: 'button', className: 'drx-btn', onClick: onRetry }, 'Retry'))

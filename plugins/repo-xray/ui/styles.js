@@ -19,7 +19,7 @@ export const panelCss = `
 .drx-chip { height: 24px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--bt-line-2, rgba(20,20,20,.15));
   background: var(--bt-card, #ffffff); color: inherit; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .drx-chip:hover { background: var(--bt-hover, rgba(119,119,119,.09)); }
-.drx-chip[aria-pressed="true"] { background: var(--bt-ink, #141414); color: var(--bt-user-ink, #fcfcfc); border-color: transparent; }
+.drx-chip[aria-pressed="true"] { background: var(--bt-ink, #141414); color: var(--bt-main, #fcfcfc); border-color: transparent; }
 .drx-repo { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .drx-repo-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drx-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -83,7 +83,7 @@ button.drx-row:hover .drx-row-name { text-decoration: underline; }
 .drx-tile { position: absolute; display: flex; flex-direction: column; align-items: flex-start; gap: 0; min-width: 0; margin: 0; padding: 2px 4px;
   border: 1px solid var(--bt-card, #ffffff); border-radius: 4px; background: var(--bt-hover, rgba(119,119,119,.09)); color: inherit;
   font: inherit; font-size: 11px; line-height: 1.25; text-align: left; overflow: hidden; cursor: pointer; }
-.drx-tile[data-kind="other"] { cursor: default; }
+span.drx-tile[data-kind="other"] { cursor: default; }
 .drx-tile-name, .drx-tile-sub { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drx-tile-sub { font-size: 10px; color: var(--bt-ink-2, rgba(20,20,20,.6)); }
 .drx-legend { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 11px; color: var(--bt-ink-2, rgba(20,20,20,.6)); }

@@ -34,7 +34,7 @@ export const TECH_CATEGORIES = Object.freeze({
 })
 
 // The host's name for the repository root in a contributor's directory list.
-const ROOT_DIR = '（根目录）'
+const ROOT_DIRS = new Set(['(root)', '（根目录）'])
 
 const num = value => (isNum(value) ? value : 0)
 const list = value => (Array.isArray(value) ? value : [])
@@ -102,7 +102,7 @@ export function personModel(detail) {
       .map(file => ({ path: text(file?.path), count: num(file?.count), exists: file?.exists !== false }))
       .filter(file => file.path !== ''),
     dirs: pairRows(detail.dirs, ([name, n]) => {
-      const label = text(name) === ROOT_DIR ? 'Repository root' : text(name)
+      const label = ROOT_DIRS.has(text(name)) ? 'Repository root' : text(name)
       return label === '' ? null : { name: label, n: num(n) }
     }),
     recent: list(detail.recent).map(commit => ({

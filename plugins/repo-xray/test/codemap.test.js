@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { tileBackground } from '../ui/map.js'
 import {
   LENSES, RANGES, SIZES, blockLabel, blockWeight, crumbsOf, lensHint, mapModel, normalizeMap, parentOf, tileCaption,
 } from '../ui/lib/codemap.js'
@@ -97,6 +98,29 @@ test('the owner lens names the top owner and ranks the colours by who owns most'
   const quiet = mapModel({ ...map, size: 'churn' }, 'owner').empty[0]
   assert.equal(quiet.owner, null)
   assert.equal(quiet.tone, null)
+})
+
+test('an owner beyond the five legend colours keeps the default background', () => {
+  const authors = ['Ada', 'Bo', 'Cy', 'Dee', 'Eve', 'Fay', 'Gus']
+  const many = {
+    ...map,
+    authors,
+    blocks: authors.map((name, index) => ({
+      path: `${name}.js`, name: `${name}.js`, kind: 'file', group: '', zoom: null,
+      files: 10 - index, churn: 10 - index, bug: 0, risk: 0, last: LATEST, owners: [[index, 10 - index]], loss: null,
+    })),
+  }
+  const model = mapModel(many, 'owner')
+  assert.deepEqual(model.tiles.map(tile => tile.tone), [0, 1, 2, 3, 4, 5, 6])
+  const backgrounds = model.tiles.map(tile => tileBackground({ ...tile, lens: 'owner' }))
+  for (const background of backgrounds) {
+    assert.equal(typeof background === 'string' && background.includes('undefined'), false, 'no background names a colour that is not there')
+  }
+  assert.match(backgrounds[0], /color-mix\(in srgb, var\(--bt-accent/)
+  assert.equal(backgrounds[5], undefined, 'the sixth owner falls back to the default background')
+  assert.equal(backgrounds[6], undefined)
+  assert.equal(tileBackground({ lens: 'owner', tone: null }), undefined)
+  assert.equal(tileBackground({ lens: 'owner', tone: -1 }), undefined)
 })
 
 test('a tile caption says what the lens shows', () => {

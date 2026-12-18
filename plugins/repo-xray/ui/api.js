@@ -15,13 +15,21 @@ export const ENDPOINTS = Object.freeze({
 
 const failure = (message, code) => Object.assign(new Error(message), { code })
 
+// A caller that cancels gets its own code, so a cancellation is never reported as a timeout.
+export const CANCELLED = 'aborted'
+
 // The first analysis of a repository walks its whole history, so the wait can be long.
 export function createApi({ fetchImpl, timeoutMs = 300_000 } = {}) {
   const request = fetchImpl ?? ((...args) => globalThis.fetch(...args))
 
-  async function call(endpoint, payload) {
+  // `signal` is the caller's: cancelling it stops the request and its git processes on the host.
+  async function call(endpoint, payload, signal) {
+    if (signal?.aborted) throw failure('The request was cancelled', CANCELLED)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let timedOut = false
+    const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs)
+    const onCancel = () => controller.abort()
+    signal?.addEventListener('abort', onCancel, { once: true })
     try {
       const response = await request(ROUTE, {
         method: 'POST',
@@ -38,21 +46,23 @@ export function createApi({ fetchImpl, timeoutMs = 300_000 } = {}) {
       if (!body.ok) throw failure(body.error?.message ?? 'The host refused the request', body.error?.code ?? 'bot/error')
       return body.value
     } catch (error) {
-      if (error?.name === 'AbortError') throw failure(`The request timed out after ${Math.round(timeoutMs / 1000)}s`, 'timeout')
-      throw error
+      if (error?.name !== 'AbortError') throw error
+      if (timedOut) throw failure(`The request timed out after ${Math.round(timeoutMs / 1000)}s`, 'timeout')
+      throw failure('The request was cancelled', CANCELLED)
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', onCancel)
     }
   }
 
   return {
     call,
-    repos: sessionId => call(ENDPOINTS.repos, { sessionId }),
-    report: (sessionId, tag) => call(ENDPOINTS.report, { sessionId, tag }),
-    map: (sessionId, tag, view = {}) => call(ENDPOINTS.map, { sessionId, tag, ...view }),
-    file: (sessionId, tag, path) => call(ENDPOINTS.file, { sessionId, tag, path }),
-    person: (sessionId, tag, name) => call(ENDPOINTS.person, { sessionId, tag, name }),
-    search: (sessionId, tag, q, limit) => call(ENDPOINTS.search, { sessionId, tag, q, ...(limit === undefined ? {} : { limit }) }),
-    tech: (sessionId, tag) => call(ENDPOINTS.tech, { sessionId, tag }),
+    repos: (sessionId, signal) => call(ENDPOINTS.repos, { sessionId }, signal),
+    report: (sessionId, tag, signal) => call(ENDPOINTS.report, { sessionId, tag }, signal),
+    map: (sessionId, tag, view = {}, signal) => call(ENDPOINTS.map, { sessionId, tag, ...view }, signal),
+    file: (sessionId, tag, path, signal) => call(ENDPOINTS.file, { sessionId, tag, path }, signal),
+    person: (sessionId, tag, name, signal) => call(ENDPOINTS.person, { sessionId, tag, name }, signal),
+    search: (sessionId, tag, q, limit, signal) => call(ENDPOINTS.search, { sessionId, tag, q, ...(limit === undefined ? {} : { limit }) }, signal),
+    tech: (sessionId, tag, signal) => call(ENDPOINTS.tech, { sessionId, tag }, signal),
   }
 }

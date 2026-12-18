@@ -89,7 +89,7 @@ const person = {
   last: '2024-02-01',
   months: [['2024-01', 4]],
   files: [{ path: 'src/a.js', count: 7, exists: true }],
-  dirs: [['（根目录）', 2], ['src', 7]],
+  dirs: [['(root)', 2], ['src', 7]],
   recent: [{ sha: 'aaa1111', subj: 'fix: thing', date: '2024-02-01', fix: true, fire: false }],
 }
 
@@ -151,6 +151,24 @@ test('createApi gives up on a request that never answers', async () => {
   await assert.rejects(api.call('repo-analysis-repos', {}), error => error.code === 'timeout')
 })
 
+test('createApi tells a cancelled request apart from one that timed out', async () => {
+  const hanging = () => createApi({
+    timeoutMs: 50,
+    fetchImpl: (url, init) => new Promise((resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    }),
+  })
+  const controller = new AbortController()
+  const pending = hanging().call('repo-analysis-repos', {}, controller.signal)
+  controller.abort()
+  await assert.rejects(pending, error => error.code === 'aborted' && error.message === 'The request was cancelled')
+
+  let reached = false
+  const never = createApi({ fetchImpl: async () => { reached = true; return answer(null) } })
+  await assert.rejects(never.call('repo-analysis-repos', {}, controller.signal), error => error.code === 'aborted')
+  assert.equal(reached, false, 'a request that is already cancelled never reaches the host')
+})
+
 const fakeReact = () => ({
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
   Fragment: 'Fragment',
@@ -175,11 +193,12 @@ test('apply mounts the panel styles and injects into the sidebar slot', () => {
   const styles = []
   const injected = []
   let stopped = false
+  let unstyled = false
   const ctx = ctxWith(fakeReact(), fakeKit(), {
     inject: (name) => { injected.push(name); return () => { stopped = true } },
     register: () => () => {},
   })
-  ctx.style = css => { styles.push(css); return () => {} }
+  ctx.style = css => { styles.push(css); return () => { unstyled = true } }
   const stop = apply(ctx)
   assert.deepEqual(injected, [SLOT])
   assert.equal(styles.length, 1)
@@ -187,6 +206,7 @@ test('apply mounts the panel styles and injects into the sidebar slot', () => {
   assert.equal(typeof stop, 'function')
   stop()
   assert.equal(stopped, true)
+  assert.equal(unstyled, true, 'the unload releases the styles together with the slot')
 })
 
 test('the injected callback registers the tab with its label, icon, width and session', () => {
@@ -205,6 +225,7 @@ test('the injected callback registers the tab with its label, icon, width and se
   assert.equal(spec.meta.label, 'Repo X-Ray')
   assert.equal(typeof spec.meta.icon, 'function')
   assert.deepEqual(spec.meta.width, { min: 240, initial: 400, max: 560 })
+  assert.equal(spec.meta.teamOnly, true, 'the host authorizes team Bot conversations only')
   assert.deepEqual(spec.inject('session-1'), { sessionId: 'session-1' })
   assert.equal(typeof component, 'function')
   const icon = spec.meta.icon()
@@ -344,13 +365,22 @@ function createRuntime() {
 // payload, a promise, or an Error to refuse with.
 function createHost(routes = {}) {
   const calls = []
+  const cancelled = []
   const fetchImpl = async (url, init) => {
     const { endpoint, payload } = JSON.parse(init.body)
     calls.push({ url, credentials: init.credentials, endpoint, payload })
     const route = routes[endpoint]
-    const value = route === undefined
+    const work = Promise.resolve().then(() => (route === undefined
       ? new Error(`no route for ${endpoint}`)
-      : await (typeof route === 'function' ? route(payload) : route)
+      : typeof route === 'function' ? route(payload) : route))
+    // The real host honours the request signal, so a cancelled request never answers.
+    const stop = new Promise((resolve, reject) => {
+      init.signal?.addEventListener('abort', () => {
+        cancelled.push(endpoint)
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      }, { once: true })
+    })
+    const value = await Promise.race([work, stop])
     const body = value instanceof Error
       ? { ok: false, error: { code: value.code ?? 'bot/error', message: value.message } }
       : { ok: true, value }
@@ -361,6 +391,7 @@ function createHost(routes = {}) {
     calls,
     count: endpoint => calls.filter(call => call.endpoint === endpoint).length,
     last: endpoint => calls.filter(call => call.endpoint === endpoint).at(-1),
+    cancelled: endpoint => cancelled.filter(name => name === endpoint).length,
   }
 }
 
@@ -446,8 +477,15 @@ test('the panel tells apart no Git, no repository and no commits', async () => {
   assert.match(textOf(await panelOn(noCommits).runtime.settle()), /This repository has no commits yet\./)
   assert.equal(noCommits.count(ENDPOINTS.report), 0)
 
-  const refused = createHost({ [ENDPOINTS.repos]: repos, [ENDPOINTS.report]: () => Object.assign(new Error('仓库还没有任何提交'), { code: 'empty' }) })
-  assert.match(textOf(await panelOn(refused).runtime.settle()), /This repository has no commits yet\./)
+  // The host never sends its internal `empty`: the git branch answers bot/invalid and the model
+  // branch bot/refused, both with this sentence.
+  for (const code of ['bot/invalid', 'bot/refused']) {
+    const host = createHost({ [ENDPOINTS.repos]: repos, [ENDPOINTS.report]: () => Object.assign(new Error('This repository has no commits yet'), { code }) })
+    const tree = await panelOn(host).runtime.settle()
+    assert.match(textOf(tree), /This repository has no commits yet\./)
+    assert.equal(findAll(tree, node => node.props?.role === 'alert').length, 0, `${code} is a state, not a failure`)
+    assert.equal(findAll(tree, node => node.type === 'button' && textOf(node) === 'Retry').length, 0)
+  }
 })
 
 test('a failed call shows the host message and Retry asks again', async () => {
@@ -656,4 +694,105 @@ test('switching repository closes a detail that belongs to the other one', async
   tree = await runtime.settle()
   assert.equal(host.count(ENDPOINTS.file), 1, 'the other repository is not asked for the first repository’s file')
   assert.deepEqual(host.last(ENDPOINTS.report).payload, { sessionId: 's1', tag: 't2' })
+})
+
+test('a read that was cancelled, timed out or refused for its size is a plain note', async () => {
+  const shown = async (code, message) => {
+    const host = createHost({ [ENDPOINTS.repos]: repos, [ENDPOINTS.report]: () => Object.assign(new Error(message), { code }) })
+    const tree = await panelOn(host).runtime.settle()
+    return {
+      text: textOf(tree),
+      alerts: findAll(tree, node => node.props?.role === 'alert').length,
+      retries: findAll(tree, node => node.type === 'button' && textOf(node) === 'Retry').length,
+    }
+  }
+  for (const [code, message] of [
+    ['bot/timeout', 'git took too long and was stopped'],
+    ['bot/too-large', 'git returned more output than the analysis reads'],
+    ['bot/aborted', 'The analysis was cancelled'],
+  ]) {
+    const { text, alerts, retries } = await shown(code, message)
+    assert.ok(text.includes(message), `${code} shows the host's own sentence`)
+    assert.equal(alerts, 0, `${code} is not a failure`)
+    assert.equal(retries, 0)
+  }
+  for (const [code, message] of [['bot/unavailable', 'git is not installed on this computer'], ['bot/invalid', 'A Session id is needed']]) {
+    const { alerts, retries } = await shown(code, message)
+    assert.equal(alerts, 1, `${code} stays a failure`)
+    assert.equal(retries, 1)
+  }
+})
+
+test('without a session the panel asks the host nothing and says so', async () => {
+  for (const sessionId of ['', null]) {
+    const host = ready()
+    const tree = await panelOn(host, { sessionId }).runtime.settle()
+    assert.equal(host.calls.length, 0)
+    assert.match(textOf(tree), /No conversation is selected/)
+    assert.equal(findAll(tree, node => node.props?.role === 'alert').length, 0)
+  }
+})
+
+test('a request for a folder the user left is cancelled, and a cancelled read is not a failure', async () => {
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  const host = ready({ [ENDPOINTS.map]: payload => (payload.focus === 'src' ? slow : rootMap) })
+  const { runtime } = panelOn(host)
+  let tree = await runtime.settle()
+  button(tree, 'Map').props.onClick()
+  tree = await runtime.settle()
+  tile(tree, 'dir').props.onClick()
+  tree = await runtime.settle()
+  assert.equal(host.cancelled(ENDPOINTS.map), 0)
+  button(tree, 'Repository').props.onClick()
+  tree = await runtime.settle()
+  assert.equal(host.cancelled(ENDPOINTS.map), 1, 'the folder the user left is cancelled')
+  assert.equal(host.last(ENDPOINTS.map).payload.focus, '')
+  assert.equal(currentCrumb(tree), 'Repository')
+  assert.equal(findAll(tree, node => node.props?.['aria-label'] === 'Loading').length, 0)
+  release(innerMap)
+  tree = await runtime.settle()
+  assert.equal(currentCrumb(tree), 'Repository')
+  assert.equal(findAll(tree, node => node.props?.role === 'alert').length, 0, 'a cancelled read is not a failure')
+})
+
+test('the map measures the box it draws in, and measures the next one after a drill-down', async () => {
+  const observers = []
+  class FakeResizeObserver {
+    constructor(measure) { this.measure = measure; this.node = null; observers.push(this) }
+    observe(node) { this.node = node }
+    disconnect() { this.node = null }
+  }
+  const original = globalThis.ResizeObserver
+  globalThis.ResizeObserver = FakeResizeObserver
+  try {
+    const host = ready({ [ENDPOINTS.map]: payload => (payload.focus === '' ? rootMap : innerMap) })
+    const { runtime } = panelOn(host)
+    let tree = await runtime.settle()
+    button(tree, 'Map').props.onClick()
+    tree = await runtime.settle()
+
+    const boxOf = () => findAll(tree, node => node.props?.className === 'drx-map')[0]
+    const watching = () => observers.filter(observer => observer.node !== null).map(observer => observer.node)
+    assert.equal(boxOf().props.style.height, '240px', 'nothing is measured before the box exists')
+    assert.deepEqual(watching(), [])
+
+    const narrow = { clientWidth: 240 }
+    boxOf().props.ref(narrow)
+    tree = await runtime.settle()
+    assert.equal(boxOf().props.style.height, '192px', 'the map is laid out at the width of its box')
+    assert.deepEqual(watching(), [narrow])
+
+    // A drill-down builds a new box; the panel measures that one too and lets the old one go.
+    tile(tree, 'dir').props.onClick()
+    tree = await runtime.settle()
+    const wide = { clientWidth: 520 }
+    boxOf().props.ref(wide)
+    tree = await runtime.settle()
+    assert.equal(boxOf().props.style.height, '416px')
+    assert.deepEqual(watching(), [wide])
+  } finally {
+    if (original === undefined) delete globalThis.ResizeObserver
+    else globalThis.ResizeObserver = original
+  }
 })
