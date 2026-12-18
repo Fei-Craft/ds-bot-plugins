@@ -1,0 +1,4 @@
+# Mounts the official Bitwarden secret provider plugin next to DS Bot.
+- insert:
+    - id: bitwarden-secrets
+      name: ds-bot-bitwarden-secrets
