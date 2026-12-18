@@ -75,7 +75,7 @@
     {
       "id": "dsh:ds-bot-plugin-git-commit-tree",
       "name": "Git Commit Tree",
-      "description": "Sidebar app that shows the commit history of the Git repository behind the current session's working folder: a swim-lane commit graph, branches and tags, per-commit detail with file changes, and a commit activity chart. Reads DS Bot's own api/bot route only, with no Node process and no external network. Adapted from git-tree by Microbiosis (Apache-2.0).",
+      "description": "Sidebar app that shows the commit history of the Git repository behind the current session's working folder: a swim-lane commit graph, branches and tags, per-commit detail with file changes, and a commit activity chart. Reads DS Bot's own api/bot route only, with no Node process and no external network. Needs a DS Bot newer than 0.4.13 that includes the read-only git endpoints from Fei-Craft/DS-Bot#4167. Adapted from git-tree by Microbiosis (Apache-2.0).",
       "author": "Microbiosis (original); DS Bot sidebar adaptation",
       "category": "dev",
       "kind": "dsh",
@@ -90,12 +90,12 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-git-commit-tree",
-        "spec": "github:Fei-Craft/ds-bot-plugins#7ab858b0fc2f66b2949ae69fae17400a05e1180f&path:plugins/git-commit-tree"
+        "spec": "github:Fei-Craft/ds-bot-plugins#a49da6bd5f1413d809cbd199ada972fef01d4687&path:plugins/git-commit-tree"
       },
       "locales": {
         "zh": {
           "name": "Git 提交树",
-          "description": "侧边栏应用：展示当前会话工作目录所在 Git 仓库的提交历史——泳道式提交图、分支与标签、提交详情与文件改动，以及提交活跃度小图。只走 DS Bot 自身的 api/bot 通道，无 Node 进程，不访问外部网络。改编自 Microbiosis 的 git-tree（Apache-2.0）。"
+          "description": "侧边栏应用：展示当前会话工作目录所在 Git 仓库的提交历史——泳道式提交图、分支与标签、提交详情与文件改动，以及提交活跃度小图。只走 DS Bot 自身的 api/bot 通道，无 Node 进程，不访问外部网络。需要 0.4.13 之后、包含 Fei-Craft/DS-Bot#4167 只读 Git 端点的 DS Bot。改编自 Microbiosis 的 git-tree（Apache-2.0）。"
         }
       }
     }
