@@ -452,6 +452,179 @@ test('runner: a newer version that passes swaps live and disposes the old fiber'
     await cleanTemp(root)
   }
 })
+test('runner: swap awaits the old fiber dispose before mounting the new one', async () => {
+  const root = await makeTemp('adeck-runner-swap-order-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {}, '1.161.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: Date.now() })
+
+    const events = []
+    let releaseDispose
+    const disposeGate = new Promise(resolve => { releaseDispose = resolve })
+    const fibers = []
+    const runner = createRunner({
+      policy: { allow: () => true },
+      checkIntervalHours: 24,
+      cacheDir,
+      run: fetch,
+      activate: () => {
+        const entry = { disposed: false }
+        fibers.push(entry)
+        events.push('activate')
+        return {
+          dispose: async () => {
+            events.push('dispose-start')
+            await disposeGate
+            entry.disposed = true
+            events.push('dispose-end')
+          },
+        }
+      },
+    })
+    await runner.start()
+    assert.equal(fibers.length, 1)
+    const updating = runner.checkForUpdate()
+    await waitFor(() => events.includes('dispose-start'))
+    // While the old fiber is still tearing down the new one must not be mounted.
+    assert.equal(fibers.length, 1)
+    assert.equal(runner.liveVersion, null)
+    assert.equal(runner.isLive, false)
+    releaseDispose()
+    await updating
+    assert.equal(fibers.length, 2)
+    assert.equal(fibers[0].disposed, true)
+    assert.equal(fibers[1].disposed, false)
+    assert.equal(runner.liveVersion, '1.161.0')
+    assert.deepEqual(events, ['activate', 'dispose-start', 'dispose-end', 'activate'])
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: stop during the swap dispose window never mounts or records the new version', async () => {
+  const root = await makeTemp('adeck-runner-swap-stop-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {}, '1.161.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: Date.now() })
+
+    let releaseDispose
+    const disposeGate = new Promise(resolve => { releaseDispose = resolve })
+    let disposes = 0
+    let activates = 0
+    const runner = createRunner({
+      policy: { allow: () => true },
+      checkIntervalHours: 24,
+      cacheDir,
+      run: fetch,
+      activate: () => {
+        activates += 1
+        return {
+          dispose: async () => {
+            disposes += 1
+            await disposeGate
+          },
+        }
+      },
+    })
+    await runner.start()
+    assert.equal(activates, 1)
+    const updating = runner.checkForUpdate()
+    await waitFor(() => disposes === 1)
+    await runner.stop()
+    releaseDispose()
+    await updating
+    assert.equal(activates, 1)
+    assert.equal(runner.liveVersion, null)
+    assert.equal(runner.isLive, false)
+    const state = await runner.upstream.readState()
+    assert.equal(state.current, '1.160.0')
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: a stale state.current does not block healing a runner with no live version', async () => {
+  const root = await makeTemp('adeck-runner-heal-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    // State claims 1.160.0 is current, but the cache directory is missing.
+    await setup.saveState({ current: '1.160.0', lastCheck: 0 })
+
+    let failRemote = true
+    const run = async (command, args, options) => {
+      if (command === 'git' && args[0] === 'ls-remote' && failRemote) {
+        return { code: 128, stdout: '', stderr: 'fatal: could not resolve host' }
+      }
+      return fetch(command, args, options)
+    }
+    const { runner, activations } = runnerHarness({ cacheDir, run })
+    await runner.start()
+    await waitFor(async () => Boolean((await runner.upstream.readState()).lastFailure))
+    assert.equal(runner.liveVersion, null)
+    assert.equal(activations.length, 0)
+
+    failRemote = false
+    await runner.checkForUpdate()
+    assert.equal(runner.liveVersion, '1.160.0')
+    assert.equal(activations.length, 1)
+    assert.equal(activations[0].disposed, false)
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: another process advancing state.current still activates the version here', async () => {
+  const root = await makeTemp('adeck-runner-other-process-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {}, '1.161.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: Date.now() })
+
+    let clones = 0
+    const countingRun = async (command, args, options) => {
+      if (command === 'git' && args[0] === 'clone') clones += 1
+      return fetch(command, args, options)
+    }
+    const { runner, activations, getState } = runnerHarness({ cacheDir, run: countingRun })
+    await runner.start()
+    assert.equal(runner.liveVersion, '1.160.0')
+    assert.equal(activations.length, 1)
+
+    // Another process sharing the cache already fetched and recorded 1.161.0.
+    assert.equal((await setup.ensureVersion('1.161.0')).ok, true)
+    await setup.saveState({ current: '1.161.0', lastCheck: Date.now() })
+    clones = 0
+
+    await runner.checkForUpdate()
+    assert.equal(clones, 0, 'the version cached by the other process is reused')
+    assert.equal(runner.liveVersion, '1.161.0')
+    assert.equal(activations.length, 2)
+    assert.equal(activations[0].disposed, true)
+    assert.equal(activations[1].disposed, false)
+    assert.equal((await runner.upstream.readState()).current, '1.161.0')
+    assert.equal(getState().current, '1.161.0')
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
 function abortingRun(fetch, match) {
   let reach
   const reached = new Promise(resolve => { reach = resolve })

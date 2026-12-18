@@ -381,13 +381,26 @@ export function createRunner({
     timer = null
   }
 
-  function swap(version, module) {
+  async function swap(version, module) {
     const previous = live
+    // Tear the old instance down before mounting the new one: both register
+    // the `adeck` skill provider and an `agent/pre-step` listener on the same
+    // parent context, so overlapping them can drop the provider or run the
+    // handler twice. Clear the live slot first so a half-swapped runner never
+    // looks live, and abort mounting when stop() lands in the dispose window.
+    live = null
+    liveVersion = null
+    if (previous && typeof previous.dispose === 'function') {
+      try {
+        await previous.dispose()
+      } catch (error) {
+        log('warn', `failed to dispose old Artideck: ${error.message}`)
+      }
+    }
+    if (disposed) return false
     live = activate(module, policy)
     liveVersion = version
-    if (previous && typeof previous.dispose === 'function') {
-      Promise.resolve(previous.dispose()).catch(error => log('warn', `failed to dispose old Artideck: ${error.message}`))
-    }
+    return true
   }
 
   async function checkForUpdate() {
@@ -397,10 +410,12 @@ export function createRunner({
       try {
         const latest = await latestVersion(upstream.run, { signal })
         if (disposed) return
-        const state = await upstream.readState()
-        if (disposed) return
-        if (latest === liveVersion || latest === state.current) {
-          await recordState({ lastCheck: Date.now(), current: liveVersion ?? state.current ?? latest })
+        // Only the version this runner has live counts as up to date. Disk
+        // state can lag behind (another process advanced it) or claim a
+        // version whose cache is broken, and this runner still has to converge
+        // its own in-memory activation to `latest`.
+        if (latest === liveVersion) {
+          await recordState({ lastCheck: Date.now(), current: liveVersion })
           return
         }
         log('info', `Artideck ${latest} available (current ${liveVersion ?? 'none'})`)
@@ -412,9 +427,12 @@ export function createRunner({
           return
         }
         const previousVersion = liveVersion
-        swap(latest, ensured.module)
+        const swapped = await swap(latest, ensured.module)
+        if (disposed || !swapped) return
         await recordState({ current: latest, lastCheck: Date.now(), lastFailure: undefined, previousVersion })
+        if (disposed) return
         await upstream.prune([latest, previousVersion].filter(Boolean))
+        if (disposed) return
         log('info', `Artideck ${latest} activated (${ensured.skills} skills)`)
       } catch (error) {
         // An aborted fetch is the expected outcome of `stop()`, not a failure.
@@ -440,8 +458,10 @@ export function createRunner({
         await recordState({ lastFailure: ensured.reason })
         return
       }
-      swap(version, ensured.module)
+      const swapped = await swap(version, ensured.module)
+      if (disposed || !swapped) return
       await recordState({ current: version, lastCheck: Date.now(), lastFailure: undefined })
+      if (disposed) return
       log('info', `Artideck ${version} activated (${ensured.skills} skills)`)
       return
     }
@@ -451,9 +471,11 @@ export function createRunner({
       const cached = await upstream.activateCached(state.current)
       if (disposed) return
       if (cached.ok) {
-        swap(state.current, cached.module)
+        const swapped = await swap(state.current, cached.module)
+        if (disposed || !swapped) return
         log('info', `Artideck ${state.current} activated from cache (${cached.skills} skills)`)
         const stale = !state.lastCheck || Date.now() - state.lastCheck > intervalMs
+        if (disposed) return
         if (stale) void checkForUpdate()
         armTimer()
         return
@@ -478,8 +500,10 @@ export function createRunner({
           await recordState({ lastFailure: ensured.reason })
           return
         }
-        swap(latest, ensured.module)
+        const swapped = await swap(latest, ensured.module)
+        if (disposed || !swapped) return
         await recordState({ current: latest, lastCheck: Date.now(), lastFailure: undefined })
+        if (disposed) return
         log('info', `Artideck ${latest} activated (${ensured.skills} skills)`)
       } catch (error) {
         // An aborted fetch is the expected outcome of `stop()`, not a failure.
