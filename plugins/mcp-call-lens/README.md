@@ -12,7 +12,7 @@ A side app for DS Bot's right sidebar that shows the MCP tool calls the team's B
 
 ## Where the data comes from
 
-The host's `mcp-calls` endpoint on `POST api/bot`. It needs a DS Bot that answers it; on an older build the panel says so and shows nothing else.
+The host's `mcp-calls` endpoint on `POST api/bot`. It needs a DS Bot that answers it: [DS-Bot PR #4168](https://github.com/Fei-Craft/DS-Bot/pull/4168) adds the endpoint. On an older build the panel says so and shows nothing else.
 
 The host keeps the newest 2,000 calls in memory, writes none of them to disk, and starts over when it restarts. The panel polls every 5 seconds while its tab is visible and **Auto** is on, and asks only for calls newer than the newest one it already holds.
 
