@@ -22,6 +22,9 @@ export const PANEL_CSS = `
   line-height: 1.5;
 }
 .gct-root[data-state="error"] { justify-content: flex-start; }
+/* Only the commit list gives up height; every other section keeps its own, so a short
+   panel squeezes the list instead of clipping the header, the stats or the filters. */
+.gct-root > * { flex: none; }
 
 .gct-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .gct-title {
@@ -200,7 +203,6 @@ export const PANEL_CSS = `
 .gct-error { padding: 10px; color: var(--bt-danger); font-size: 12px; line-height: 18px; }
 
 .gct-detail {
-  flex: 0 1 auto;
   max-height: 44%;
   min-height: 74px;
   overflow: auto;
