@@ -244,7 +244,7 @@ export function findAlerts(entries, thresholds = THRESHOLDS) {
       alerts.push(alert(`response-bloat:${name}`, 'RESPONSE_PAYLOAD_BLOAT',
         tool.biggestBytes >= thresholds.responseCriticalBytes ? 'critical' : 'warning', tool,
         `${name} returned up to ${formatBytes(tool.biggestBytes)} in one call`,
-        `${tool.big} calls came back over ${formatBytes(thresholds.responseWarningBytes)}; the largest is about ${tokens.toLocaleString('en-US')} tokens at four bytes per token.`,
+        `${tool.big} ${tool.big === 1 ? 'call' : 'calls'} came back over ${formatBytes(thresholds.responseWarningBytes)}; the largest is about ${tokens.toLocaleString('en-US')} tokens at four bytes per token.`,
         'Ask the server for a page, a projection or a summary so a raw dump does not crowd out the conversation.',
         tool.lastAt))
     }

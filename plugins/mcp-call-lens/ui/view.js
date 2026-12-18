@@ -152,7 +152,8 @@ export function createPanel(React, { call, getKit = () => null, now = () => Date
       charts === null
         ? fallbackBars
         : h(kit.ChartHost, { chart: charts.rankedBars, rows: bars, label: metricLabel, className: 'mcl-chart' }),
-      lines.length === 0 || charts === null ? null : h(kit.ChartHost, { chart: charts.latencyLines, rows: lines, label: 'Latency over time', className: 'mcl-chart' }))
+      lines.length === 0 || charts === null ? null : h(kit.ChartHost, { chart: charts.latencyLines, rows: lines, label: 'Latency over time', className: 'mcl-chart' }),
+      charts === null ? null : h('div', { className: 'mcl-foot' }, 'Lines: one point per call, oldest to newest; the number at the end is the p95 of the calls drawn.'))
 
     const cell = (value, title) => h('span', { className: 'mcl-td', title }, value)
 
@@ -205,6 +206,7 @@ export function createPanel(React, { call, getKit = () => null, now = () => Date
           type: 'button', className: 'mcl-btn', 'aria-pressed': String(errorsOnly),
           onClick: () => setErrorsOnly(value => !value),
         }, 'Failures only')),
+      shown.length > calls.length ? h('div', { className: 'mcl-foot' }, `Showing the latest ${calls.length} of ${formatCount(shown.length)} calls.`) : null,
       calls.length === 0
         ? h('div', { className: 'mcl-empty' }, snapshot.entries.length === 0
           ? 'No MCP calls yet. They show up here as soon as a Bot calls an MCP tool.'
