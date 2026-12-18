@@ -71,6 +71,41 @@
           "description": "官方 Playwright MCP 服务（@playwright/mcp），在独立外部浏览器窗口运行，不显示在 DS Bot 侧边栏。"
         }
       }
+    },
+    {
+      "id": "dsh:news-pdf",
+      "name": "News PDF",
+      "description": "Scrape web articles and render branded newspaper-style PDFs inside DeepSeek Harness. Registers news_fetch_article (Jina Reader, direct fetch with browser headers, and optional local Chrome/Edge CDP fallback, plus URL dedup history) and news_pdf (preflight lint and A4 print via headless Chrome/Edge with classic, modern, minimal, and datasheet layouts, custom logo, and captions). Ships an optional one-URL-to-PDF agent skill.",
+      "author": "spzwng-stack",
+      "version": "0.1.7",
+      "category": "productivity",
+      "slot": null,
+      "kind": "dsh",
+      "featured": false,
+      "tags": [
+        "news",
+        "pdf",
+        "newspaper",
+        "scrape",
+        "fetch",
+        "translate",
+        "print"
+      ],
+      "toolPrefixes": [
+        "news_"
+      ],
+      "homepage": "https://github.com/spzwng-stack/dsh-news-pdf",
+      "repository": "https://github.com/spzwng-stack/dsh-news-pdf",
+      "install": {
+        "packageName": "dsh-news-pdf",
+        "spec": "github:spzwng-stack/dsh-news-pdf#v0.1.7"
+      },
+      "locales": {
+        "zh": {
+          "name": "新闻报纸 PDF（News PDF）",
+          "description": "在 DeepSeek Harness 中抓取网页文章并生成带品牌 Logo 的报纸版式 PDF。提供 news_fetch_article（Jina Reader、浏览器请求头直抓、可选本地 Chrome/Edge CDP 回退，支持 URL 去重台账）和 news_pdf（渲染前预检，无头 Chrome/Edge 打印 A4，支持经典报纸、新闻网站、简约杂志和数据表四种版式），并附带一键网址转 PDF 技能。"
+        }
+      }
     }
   ]
 }
