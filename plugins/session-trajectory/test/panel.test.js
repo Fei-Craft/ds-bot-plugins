@@ -1,0 +1,461 @@
+// The side app's contract with the host, exercised without a browser: a stub
+// context and a minimal hook runtime stand in for the desktop renderer, and a
+// fake api/bot route answers from a small journal.
+
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import { apply } from '../ui/index.js'
+import { LANG_KEY } from '../ui/lib/i18n.js'
+import { createPane, fetchStepEvents, MAX_PAGES, PAGE_SIZE } from '../ui/pane.js'
+import { buildJournal, createHost, T0 } from './fixtures.js'
+
+/** Just enough React for synchronous render passes with re-renders. */
+function createReact() {
+  const instances = new Map()
+  let current = null
+  const pendingEffects = []
+  const Fragment = Symbol('Fragment')
+
+  const createElement = (type, props, ...children) => ({
+    type,
+    props: props ?? {},
+    children: children.flat(Infinity).filter(child => child !== null && child !== undefined && child !== false),
+  })
+
+  const slot = () => {
+    const index = current.cursor
+    current.cursor += 1
+    return index
+  }
+
+  const sameDeps = (previous, deps) => previous !== undefined && deps !== undefined
+    && previous.deps !== undefined && previous.deps.length === deps.length
+    && previous.deps.every((value, index) => Object.is(value, deps[index]))
+
+  const useState = (init) => {
+    const instance = current
+    const index = slot()
+    if (instance.hooks[index] === undefined) {
+      instance.hooks[index] = { value: typeof init === 'function' ? init() : init }
+    }
+    const entry = instance.hooks[index]
+    const set = (next) => {
+      entry.value = typeof next === 'function' ? next(entry.value) : next
+      instance.dirty = true
+    }
+    return [entry.value, set]
+  }
+
+  const useRef = (init) => {
+    const index = slot()
+    if (current.hooks[index] === undefined) current.hooks[index] = { current: init }
+    return current.hooks[index]
+  }
+
+  const useMemo = (fn, deps) => {
+    const index = slot()
+    const previous = current.hooks[index]
+    if (sameDeps(previous, deps)) return previous.value
+    const value = fn()
+    current.hooks[index] = { value, deps }
+    return value
+  }
+
+  const useCallback = (fn, deps) => useMemo(() => fn, deps)
+
+  const useEffect = (fn, deps) => {
+    const instance = current
+    const index = slot()
+    const previous = instance.hooks[index]
+    if (sameDeps(previous, deps)) return
+    if (previous && typeof previous.cleanup === 'function') previous.cleanup()
+    const entry = { deps, cleanup: undefined }
+    instance.hooks[index] = entry
+    pendingEffects.push(() => {
+      const cleanup = fn()
+      entry.cleanup = typeof cleanup === 'function' ? cleanup : undefined
+    })
+  }
+
+  const walk = (node, path) => {
+    if (typeof node === 'string' || typeof node === 'number') return node
+    if (!node || typeof node !== 'object') return null
+    if (typeof node.type === 'function') {
+      const key = path + '/' + (node.type.name || 'anon')
+      let instance = instances.get(key)
+      if (!instance) {
+        instance = { hooks: [], cursor: 0, dirty: false }
+        instances.set(key, instance)
+      }
+      const previous = current
+      current = instance
+      instance.cursor = 0
+      instance.dirty = false
+      const rendered = node.type(node.props)
+      current = previous
+      return walk(rendered, key)
+    }
+    return { ...node, children: node.children.map((child, index) => walk(child, path + '/' + index)) }
+  }
+
+  const renderOnce = (element) => {
+    const tree = walk(element, 'root')
+    while (pendingEffects.length > 0) pendingEffects.shift()()
+    return tree
+  }
+
+  const render = (element) => {
+    let tree = renderOnce(element)
+    for (let pass = 0; pass < 8; pass += 1) {
+      if (![...instances.values()].some(instance => instance.dirty)) break
+      tree = renderOnce(element)
+    }
+    return tree
+  }
+
+  const unmount = () => {
+    for (const instance of instances.values()) {
+      for (const entry of instance.hooks) {
+        if (entry && typeof entry.cleanup === 'function') entry.cleanup()
+      }
+    }
+    instances.clear()
+  }
+
+  return { createElement, Fragment, useState, useRef, useMemo, useCallback, useEffect, render, unmount }
+}
+
+const textOf = (node) => {
+  if (node === null || node === undefined) return ''
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  return node.children.map(textOf).join(' ')
+}
+
+const findAll = (node, predicate, found = []) => {
+  if (!node || typeof node !== 'object') return found
+  if (predicate(node)) found.push(node)
+  for (const child of node.children) findAll(child, predicate, found)
+  return found
+}
+
+const find = (node, predicate) => findAll(node, predicate)[0]
+
+const hasClass = name => node => typeof node.props?.className === 'string'
+  && node.props.className.split(' ').includes(name)
+
+const settle = async () => {
+  for (let round = 0; round < 3; round += 1) {
+    for (let tick = 0; tick < 40; tick += 1) await Promise.resolve()
+    await new Promise(resolve => setTimeout(resolve, 0))
+  }
+}
+
+// Effects start requests that settle later; a few render-and-settle passes let every
+// chain finish, as React would re-render after each state change.
+const show = async (react, element) => {
+  let tree = null
+  for (let pass = 0; pass < 4; pass += 1) {
+    tree = react.render(element)
+    await settle()
+  }
+  return react.render(element)
+}
+
+function setup({ journal = buildJournal(), hostSessionId = 'classic-a', storage } = {}) {
+  const host = createHost(journal)
+  const react = createReact()
+  const store = storage ?? { getItem: () => 'en', setItem() {} }
+  const Pane = createPane(react, { call: host.call, now: () => T0 + 60_000, storage: store })
+  const element = react.createElement(Pane, { sessionId: hostSessionId, visible: true, active: true })
+  return { host, react, store, Pane, element, journal }
+}
+
+test('apply registers one sidebar tab and mounts its styles', () => {
+  const react = createReact()
+  const slots = []
+  const styles = []
+  const ctx = {
+    get: name => (name === 'react' ? react : undefined),
+    style: css => styles.push(css),
+    slot: (spec, component) => { slots.push({ spec, component }); return () => {} },
+  }
+  const dispose = apply(ctx)
+  assert.equal(typeof dispose, 'function')
+  assert.equal(slots.length, 1)
+  assert.equal(slots[0].spec.name, 'sidebar.right.pane.tab')
+  assert.equal(slots[0].spec.id, 'session-trajectory')
+  assert.equal(slots[0].spec.meta.label, '会话轨迹')
+  assert.equal(slots[0].spec.meta.teamOnly, false)
+  assert.deepEqual(slots[0].spec.meta.width, { min: 320, initial: 400, max: 560 })
+  assert.equal(typeof slots[0].component, 'function')
+  assert.equal(styles.length, 1)
+  assert.match(styles[0], /\.st-root/)
+  const icon = slots[0].spec.meta.icon({})
+  assert.equal(icon.type, 'svg')
+  assert.throws(() => apply({ get: () => undefined, style() {}, slot() {} }), /react service/)
+})
+
+test('the pane lists the session steps and opens the latest one', async () => {
+  const { host, react, element } = setup()
+  try {
+    let tree = react.render(element)
+    assert.match(textOf(tree), /Loading/)
+    tree = await show(react, element)
+    const text = textOf(tree)
+    assert.match(text, /Session trajectory/)
+    assert.match(text, /Turn 2 · Step 1/)
+    assert.match(text, /Turn 1 · Step 1/)
+    assert.match(text, /1k tok/)
+    assert.match(text, /48 tok/)
+    assert.match(text, /Duration/)
+    assert.match(text, /The reader wants a\.txt\./)
+    assert.match(text, /hello from a\.txt/)
+    assert.equal(findAll(tree, node => node.props?.role === 'tab').length, 3)
+    const latest = findAll(tree, hasClass('st-step'))[0]
+    assert.equal(latest.props['aria-current'], 'true')
+    assert.match(textOf(latest), /Turn 2 · Step 1/)
+    assert.deepEqual(host.asked.map(entry => entry.endpoint).filter((value, index, list) => list.indexOf(value) === index),
+      ['engine-classic-sessions', 'session-trace', 'session-page'])
+    const first = host.asked.find(entry => entry.endpoint === 'session-trace')
+    assert.deepEqual(first.payload, { sessionId: 'classic-a' })
+  } finally {
+    react.unmount()
+  }
+})
+
+test('opening an older step reads its prompt and its own events', async () => {
+  const { host, react, element, journal } = setup()
+  try {
+    let tree = await show(react, element)
+    const older = findAll(tree, hasClass('st-step')).find(node => textOf(node).includes('Turn 1'))
+    older.props.onClick()
+    tree = await show(react, element)
+    assert.ok(host.asked.some(entry => entry.endpoint === 'session-trace'
+      && entry.payload.turn === 1 && entry.payload.step === 1))
+    assert.ok(host.asked.some(entry => entry.endpoint === 'session-page' && entry.payload.beforeSeq === journal.second))
+    const text = textOf(tree)
+    assert.match(text, /Read a\.txt and tell me what it says\./)
+    assert.match(text, /1,020 \(100 uncached in · 900 cache read · 20 out\)/)
+    assert.match(text, /mock\/one/)
+    assert.match(text, /completed/)
+    assert.match(text, /Failed attempts/)
+    assert.equal(findAll(tree, hasClass('st-step'))[1].props['aria-current'], 'true')
+  } finally {
+    react.unmount()
+  }
+})
+
+test('the tools and events tabs show the step journal', async () => {
+  const { react, element } = setup()
+  try {
+    let tree = await show(react, element)
+    const older = findAll(tree, hasClass('st-step')).find(node => textOf(node).includes('Turn 1'))
+    older.props.onClick()
+    tree = await show(react, element)
+
+    const tab = name => findAll(tree, node => node.props?.role === 'tab').find(node => textOf(node).startsWith(name))
+    tab('Tools').props.onClick()
+    tree = await show(react, element)
+    const tools = textOf(tree)
+    assert.match(tools, /read_file/)
+    assert.match(tools, /done/)
+    assert.match(tools, /120 ms/)
+    assert.match(tools, /hello from a\.txt/)
+    assert.equal(find(tree, node => node.props?.role === 'tabpanel').props['aria-labelledby'].endsWith('-tab-tools'), true)
+
+    tab('Events').props.onClick()
+    tree = await show(react, element)
+    const events = textOf(tree)
+    assert.match(events, /assistant\/message/)
+    assert.match(events, /tool\/call/)
+    assert.match(events, /step\/start/)
+    assert.equal(findAll(tree, hasClass('st-event')).length, 11)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('search filters the step and marks the matches', async () => {
+  const { react, element } = setup()
+  try {
+    let tree = await show(react, element)
+    findAll(tree, hasClass('st-step')).find(node => textOf(node).includes('Turn 1')).props.onClick()
+    tree = await show(react, element)
+    assert.match(textOf(tree), /2 of 2 shown/)
+    find(tree, node => node.props?.type === 'search').props.onChange({ target: { value: 'careful' } })
+    tree = await show(react, element)
+    assert.match(textOf(tree), /1 of 2 shown/)
+    assert.equal(findAll(tree, hasClass('st-hit')).length, 1)
+    find(tree, node => node.props?.type === 'search').props.onChange({ target: { value: 'nothing here' } })
+    tree = await show(react, element)
+    assert.match(textOf(tree), /Nothing matches the search\./)
+
+    const user = findAll(tree, node => node.props?.['aria-pressed'] === false && textOf(node).startsWith('User'))
+    assert.equal(user.length, 1)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('a step whose prompt is not recorded yet says so', async () => {
+  const { react, element } = setup({ journal: buildJournal({ open: true }) })
+  try {
+    let tree = await show(react, element)
+    const text = textOf(tree)
+    assert.match(text, /Turn 3 · Step 1/)
+    assert.match(text, /in flight/)
+    assert.match(text, /prompt has not been recorded yet/)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('a session the host refuses is explained, and nothing is paged', async () => {
+  const { host, react, element } = setup({ hostSessionId: 'bot-chat' })
+  try {
+    let tree = await show(react, element)
+    assert.match(textOf(tree), /available only for DS Bot Classic sessions/)
+    assert.match(textOf(tree), /Classic A/)
+    assert.equal(host.asked.some(entry => entry.endpoint === 'session-page'), false)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('a host without the session list still shows the session it was given', async () => {
+  const journal = buildJournal()
+  const asked = []
+  const call = async (endpoint, payload = {}) => {
+    asked.push(endpoint)
+    if (endpoint === 'engine-classic-sessions') throw Object.assign(new Error('Unknown endpoint'), { code: 'bot/invalid' })
+    return createHost(journal).call(endpoint, payload)
+  }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0, storage: { getItem: () => 'en', setItem() {} } })
+  const element = react.createElement(Pane, { sessionId: 'classic-a', visible: true })
+  try {
+    let tree = await show(react, element)
+    assert.match(textOf(tree), /Turn 2 · Step 1/)
+    assert.equal(find(tree, node => node.props?.className === 'st-select'), undefined)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('a hidden pane renders nothing and asks the host for nothing', async () => {
+  const { host, react, Pane } = setup()
+  try {
+    const hidden = react.createElement(Pane, { sessionId: 'classic-a', visible: false, active: false })
+    assert.equal(react.render(hidden), null)
+    await settle()
+    assert.deepEqual(host.asked, [])
+  } finally {
+    react.unmount()
+  }
+})
+
+test('the language switch changes the panel and is remembered', async () => {
+  const written = []
+  const { react, element } = setup({ storage: { getItem: () => 'en', setItem: (key, value) => written.push([key, value]) } })
+  try {
+    let tree = await show(react, element)
+    findAll(tree, node => textOf(node) === '中')[0].props.onClick()
+    tree = await show(react, element)
+    assert.match(textOf(tree), /会话轨迹/)
+    assert.match(textOf(tree), /第 2 轮 · 第 1 步/)
+    assert.deepEqual(written, [[LANG_KEY, 'zh']])
+  } finally {
+    react.unmount()
+  }
+})
+
+test('copy puts the JSON on the clipboard and says so', async () => {
+  const copied = []
+  Object.defineProperty(globalThis.navigator, 'clipboard', {
+    value: { writeText: async (text) => { copied.push(text) } },
+    configurable: true,
+  })
+  const { react, element } = setup()
+  try {
+    let tree = await show(react, element)
+    findAll(tree, node => textOf(node) === 'Copy JSON')[0].props.onClick()
+    tree = await show(react, element)
+    assert.equal(copied.length, 1)
+    assert.match(copied[0], /"role": "system"/)
+    assert.match(textOf(tree), /Copied/)
+  } finally {
+    react.unmount()
+    delete globalThis.navigator.clipboard
+  }
+})
+
+test('older steps are paged with the cursor the host returned', async () => {
+  const journal = buildJournal()
+  const host = createHost(journal)
+  const asked = []
+  const call = async (endpoint, payload = {}, signal) => {
+    asked.push({ endpoint, payload })
+    if (endpoint === 'session-trace' && payload.beforeSeq === undefined && asked.filter(entry => entry.endpoint === 'session-trace').length === 1) {
+      const value = await host.call(endpoint, payload, signal)
+      return { ...value, nextBeforeSeq: journal.second }
+    }
+    return host.call(endpoint, payload, signal)
+  }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0, storage: { getItem: () => 'en', setItem() {} } })
+  const element = react.createElement(Pane, { sessionId: 'classic-a', visible: true })
+  try {
+    let tree = await show(react, element)
+    const older = findAll(tree, node => textOf(node) === 'Older steps')[0]
+    older.props.onClick()
+    tree = await show(react, element)
+    assert.ok(asked.some(entry => entry.endpoint === 'session-trace' && entry.payload.beforeSeq === journal.second))
+    assert.equal(findAll(tree, hasClass('st-step')).length, 1)
+    assert.match(textOf(tree), /Turn 1 · Step 1/)
+    assert.equal(findAll(tree, node => textOf(node) === 'Newest steps').length, 1)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('fetchStepEvents pages backwards, pins the snapshot and reports completeness', async () => {
+  const event = seq => ({ seq, time: seq, type: 'step/end', data: {} })
+  const calls = []
+  const pages = [
+    { cursor: 99, hasMore: true, records: [event(8), event(9)] },
+    { cursor: 99, hasMore: true, records: [event(4), event(5)] },
+    { cursor: 99, hasMore: true, records: [event(2), event(3)] },
+  ]
+  const call = async (endpoint, payload) => { calls.push(payload); return pages.shift() }
+  const result = await fetchStepEvents(call, 's', { key: '1:1', turn: 1, step: 1, startSeq: 3, endSeq: 10 })
+  assert.deepEqual(calls, [
+    { sessionId: 's', maxMessages: PAGE_SIZE, beforeSeq: 10 },
+    { sessionId: 's', maxMessages: PAGE_SIZE, beforeSeq: 8, throughSeq: 99 },
+    { sessionId: 's', maxMessages: PAGE_SIZE, beforeSeq: 4, throughSeq: 99 },
+  ])
+  assert.deepEqual(result.events.map(entry => entry.seq), [3, 4, 5, 8, 9])
+  assert.equal(result.complete, true)
+
+  const newest = []
+  const open = await fetchStepEvents(async (endpoint, payload) => {
+    newest.push(payload)
+    return { cursor: 20, hasMore: false, records: [event(19), event(20)] }
+  }, 's', { key: '2:1', turn: 2, step: 1, startSeq: 19, endSeq: null })
+  assert.deepEqual(newest, [{ sessionId: 's', maxMessages: PAGE_SIZE }])
+  assert.deepEqual(open.events.map(entry => entry.seq), [19, 20])
+  assert.equal(open.complete, true)
+})
+
+test('fetchStepEvents gives up after the page budget and says the step is partial', async () => {
+  const asked = []
+  const call = async (endpoint, payload) => {
+    asked.push(payload)
+    const oldest = (payload.beforeSeq ?? 100) - 1
+    return { cursor: 99, hasMore: true, records: [{ seq: oldest, time: oldest, type: 'step/end', data: {} }] }
+  }
+  const result = await fetchStepEvents(call, 's', { key: '1:1', turn: 1, step: 1, startSeq: 0, endSeq: 100 })
+  assert.equal(asked.length, MAX_PAGES)
+  assert.equal(result.complete, false)
+  assert.equal(result.events.length, MAX_PAGES)
+})
