@@ -46,6 +46,26 @@ function errorText(failure, t) {
   return failure.message
 }
 
+function jsonOf(entry, event) {
+  if (entry.json === null) {
+    const pretty = prettyJson(event, JSON_LIMIT)
+    entry.json = pretty.text
+    entry.truncated = pretty.truncated
+  }
+  return entry.json
+}
+
+function searchTextOf(entry, event) {
+  if (entry.text === null) {
+    try {
+      entry.text = JSON.stringify(event.data ?? null).toLowerCase()
+    } catch {
+      entry.text = ''
+    }
+  }
+  return entry.text
+}
+
 // A recorded prompt can be a quarter of a megabyte, so only a few are kept.
 function rememberPrompt(cache, key, entry) {
   cache.set(key, entry)
@@ -125,17 +145,28 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     ? h('mark', { key: index, className: 'st-hit' }, part.text)
     : h(Fragment, { key: index }, part.text)))
 
-  // Long text is cut to a preview until the reader asks for all of it, or until
-  // a search is running, when a cut would hide the very match being looked for.
+  // Long text is cut to a preview until the reader asks for all of it. Under a
+  // search the preview is the stretch around the first match, so the match is on
+  // screen without laying out a whole message that may be a hundred kilobytes.
   function Text({ value, needle, limit = PREVIEW_CHARS, t }) {
     const [open, setOpen] = useState(false)
     const text = typeof value === 'string' ? value : ''
-    const full = needle !== '' || open || text.length <= limit
+    if (open || text.length <= limit) return h('span', { className: 'st-text' }, highlighted(text, needle))
+    let start = 0
+    if (needle !== '') {
+      const at = text.toLowerCase().indexOf(needle.toLowerCase())
+      if (at > limit / 2) start = Math.max(0, at - Math.floor(limit / 3))
+    }
+    const end = Math.min(text.length, start + limit)
     return h(Fragment, null,
-      h('span', { className: 'st-text' }, highlighted(full ? text : text.slice(0, limit), needle)),
-      full ? null : h(Fragment, null, '\u2026 ',
-        h('button', { type: 'button', className: 'st-link', onClick: () => setOpen(true) },
-          t('showAll', { size: formatBytes(text.length) }))))
+      h('span', { className: 'st-text' },
+        start > 0 ? '\u2026' : null,
+        highlighted(text.slice(start, end), needle),
+        end < text.length ? '\u2026' : null),
+      end < text.length
+        ? h('button', { type: 'button', className: 'st-link', onClick: () => setOpen(true) },
+          t('showAll', { count: formatInt(text.length) }))
+        : null)
   }
 
   function Json({ value, t }) {
@@ -143,6 +174,26 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     return h(Fragment, null,
       h('pre', { className: 'st-pre' }, pretty.text),
       pretty.truncated ? h('p', { className: 'st-note' }, t('truncated', { limit: JSON_LIMIT })) : null)
+  }
+
+  // One raw event. Its JSON is formatted the first time it is opened and kept, so a
+  // step with large events does not re-serialize them on every render.
+  function EventCard({ event, cache, needle, t }) {
+    const [expanded, setExpanded] = useState(false)
+    const open = needle !== '' || expanded
+    const entry = cache.get(event.seq)
+    return h('details', {
+      className: 'st-card st-event',
+      open,
+      onToggle: toggle => setExpanded(toggle.currentTarget.open),
+    },
+    h('summary', { className: 'st-card-summary' },
+      h('span', { className: 'st-event-seq' }, '#' + event.seq),
+      h('span', { className: 'st-event-type' }, event.type),
+      h('span', { className: 'st-size' }, formatClock(event.time)),
+      h('span', { className: 'st-event-text' }, summarizeEvent(event))),
+    open ? h('pre', { className: 'st-pre' }, jsonOf(entry, event)) : null,
+    open && entry.truncated ? h('p', { className: 'st-note' }, t('truncated', { limit: JSON_LIMIT })) : null)
   }
 
   return function TrajectoryPane(props) {
@@ -158,6 +209,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     const [nextBeforeSeq, setNextBeforeSeq] = useState(null)
     const [paged, setPaged] = useState(false)
     const [paging, setPaging] = useState(false)
+    const [pageFailure, setPageFailure] = useState(null)
     const [selectedKey, setSelectedKey] = useState(null)
     const [prompts, setPrompts] = useState(() => new Map())
     const [promptState, setPromptState] = useState('idle')
@@ -179,6 +231,15 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     const uid = useRef('st-' + Math.random().toString(36).slice(2, 8))
     const sessionRef = useRef(sessionId)
     sessionRef.current = sessionId
+    const loadedSession = useRef('')
+    const loadedNonce = useRef(-1)
+    const listKey = useRef('')
+    const listAt = useRef(0)
+    const pageAbort = useRef(null)
+    // True while a session read is in flight. The effects that read a step run in the
+    // same commit as the read that empties the caches, so they would otherwise ask for
+    // the step the reader is leaving.
+    const reading = useRef(false)
 
     const selectedRange = useMemo(
       () => steps.find(step => step.key === selectedKey) ?? null,
@@ -199,13 +260,20 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       return all.filter(message => (role === 'all' || message.role === role) && messageMatches(message, needle))
     }, [normalized, role, needle])
     const shownTools = useMemo(() => tools.filter(tool => toolMatches(tool, needle)), [tools, needle])
-    const shownEvents = useMemo(
-      () => (events ?? []).filter(event => eventMatches(event, needle)),
-      [events, needle],
-    )
+    const eventCache = useMemo(() => {
+      const cache = new Map()
+      for (const event of events ?? []) cache.set(event.seq, { json: null, truncated: false, text: null })
+      return cache
+    }, [events])
+    const shownEvents = useMemo(() => {
+      const list = events ?? []
+      if (needle === '') return list
+      return list.filter(event => eventMatches(event, needle, searchTextOf(eventCache.get(event.seq), event)))
+    }, [events, needle, eventCache])
 
     useEffect(() => () => {
       if (noteTimer.current !== null) clearTimeout(noteTimer.current)
+      pageAbort.current?.abort()
     }, [])
 
     // The host's own session changes when the reader switches chats.
@@ -214,20 +282,33 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     // The Classic sessions this host owns, for the picker.
     useEffect(() => {
       if (!visible) return undefined
+      const key = sessionId + ':' + nonce
+      if (listKey.current === key && now() - listAt.current <= STALE_MS) return undefined
       const controller = new AbortController()
       call('engine-classic-sessions', {}, controller.signal).then((value) => {
         if (controller.signal.aborted) return
         setSessions(Array.isArray(value?.sessions) ? value.sessions : [])
+        listKey.current = key
+        listAt.current = now()
       }, () => {
-        if (!controller.signal.aborted) setSessions(null)
+        if (controller.signal.aborted) return
+        setSessions(null)
+        listKey.current = key
+        listAt.current = now()
       })
       return () => controller.abort()
-    }, [visible, call, nonce])
+    }, [visible, sessionId, nonce, call, now])
 
     // The newest page of model steps, with the latest step's recorded prompt.
     useEffect(() => {
       if (!visible || sessionId === '') return undefined
+      // Becoming visible again re-reads only a stale session; Refresh always does.
+      if (loadedSession.current === sessionId && loadedNonce.current === nonce
+        && now() - loadedAt.current <= STALE_MS) return undefined
+      pageAbort.current?.abort()
       const controller = new AbortController()
+      reading.current = true
+      setPageFailure(null)
       promptCache.current = new Map()
       eventsCache.current = new Map()
       metricsCache.current = new Map()
@@ -246,6 +327,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
         try {
           const value = await call('session-trace', { sessionId }, controller.signal)
           if (controller.signal.aborted) return
+          reading.current = false
           const selected = value?.selected ?? null
           const next = new Map()
           if (selected !== null) next.set(stepKey(selected), { selected, prompt: value?.prompt ?? null })
@@ -256,10 +338,16 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           setSelectedKey(selected === null ? null : stepKey(selected))
           setPhase('ready')
           loadedAt.current = now()
+          loadedSession.current = sessionId
+          loadedNonce.current = nonce
         } catch (error) {
           if (controller.signal.aborted) return
+          reading.current = false
           setFailure(describeError(error))
           setPhase(error?.code === 'bot/refused' ? 'refused' : 'error')
+          loadedAt.current = now()
+          loadedSession.current = sessionId
+          loadedNonce.current = nonce
         }
       })()
       return () => controller.abort()
@@ -267,7 +355,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     // A step the reader picked whose prompt is not in hand yet.
     useEffect(() => {
-      if (!visible || phase !== 'ready' || selectedKey === null) return undefined
+      if (!visible || reading.current || phase !== 'ready' || selectedKey === null) return undefined
       const cached = promptCache.current.get(selectedKey)
       if (cached !== undefined) {
         setPromptState(cached.prompt === null ? 'empty' : 'ready')
@@ -295,7 +383,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     // The selected step's journal events, and the figures read from them.
     useEffect(() => {
-      if (!visible || phase !== 'ready' || selectedRange === null) return undefined
+      if (!visible || reading.current || phase !== 'ready' || selectedRange === null) return undefined
       const key = selectedRange.key
       const cached = eventsCache.current.get(key)
       if (cached !== undefined) {
@@ -329,7 +417,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     // Figures for the newest steps, so the list shows more than a label before
     // a step is opened. Older steps get theirs when they are opened.
     useEffect(() => {
-      if (!visible || phase !== 'ready') return undefined
+      if (!visible || reading.current || phase !== 'ready') return undefined
       const controller = new AbortController()
       const wanted = [...steps].reverse()
         .filter(step => step.key !== selectedKey && !metricsCache.current.has(step.key))
@@ -349,12 +437,6 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       return () => controller.abort()
     }, [visible, phase, sessionId, steps, selectedKey, call])
 
-    // A pane that was hidden for a while reads the session again when it returns.
-    useEffect(() => {
-      if (!visible || loadedAt.current === 0) return
-      if (now() - loadedAt.current > STALE_MS) setNonce(value => value + 1)
-    }, [visible, now])
-
     const refresh = useCallback(() => setNonce(value => value + 1), [])
 
     const chooseLang = useCallback((next) => {
@@ -370,12 +452,20 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     const loadOlder = useCallback(async () => {
       if (!Number.isSafeInteger(nextBeforeSeq) || paging) return
+      pageAbort.current?.abort()
+      const controller = new AbortController()
+      pageAbort.current = controller
       setPaging(true)
+      setPageFailure(null)
       try {
-        const value = await call('session-trace', { sessionId, beforeSeq: nextBeforeSeq })
-        if (sessionRef.current !== sessionId) return
+        const value = await call('session-trace', { sessionId, beforeSeq: nextBeforeSeq }, controller.signal)
+        if (controller.signal.aborted || sessionRef.current !== sessionId) return
         const selected = value?.selected ?? null
-        setSteps(stepRanges(value?.steps))
+        const ranges = stepRanges(value?.steps)
+        // The newest step of an older window ends where the window was cut, not at the
+        // journal's end; without this its events would run into the steps that follow.
+        if (ranges.length > 0) ranges[ranges.length - 1].endSeq = nextBeforeSeq
+        setSteps(ranges)
         setNextBeforeSeq(Number.isSafeInteger(value?.nextBeforeSeq) ? value.nextBeforeSeq : null)
         setPaged(true)
         if (selected === null) {
@@ -387,9 +477,12 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           setSelectedKey(key)
         }
       } catch (error) {
-        setFailure(describeError(error))
+        if (!controller.signal.aborted) setPageFailure(describeError(error))
       } finally {
-        setPaging(false)
+        if (pageAbort.current === controller) {
+          pageAbort.current = null
+          setPaging(false)
+        }
       }
     }, [call, sessionId, nextBeforeSeq, paging])
 
@@ -437,9 +530,12 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       },
       h('div', { className: 'st-card-head' },
         h('span', { className: 'st-role' }, labelled(t, 'role_', message.role)),
+        h('span', { className: 'st-badge' }, '#' + (message.index + 1)),
         message.sourceLabel === '' ? null : h('span', { className: 'st-source' }, message.sourceLabel),
         message.isError ? h('span', { className: 'st-badge', 'data-tone': 'error' }, t('failed')) : null,
-        pair !== undefined && pair.callIndex !== null ? h('span', { className: 'st-badge' }, '#' + pair.callIndex) : null,
+        pair !== undefined && pair.callIndex !== null
+          ? h('span', { className: 'st-badge' }, t('answers', { number: pair.callIndex + 1 }))
+          : null,
         h('span', { className: 'st-size' }, formatBytes(message.bytes)),
         h('button', {
           type: 'button',
@@ -534,17 +630,13 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       if (shownEvents.length === 0) {
         return h('p', { className: 'st-empty' }, needle === '' ? t('noEvents') : t('noHits'))
       }
-      return h('div', { className: 'st-list' }, shownEvents.map(event => h('details', {
+      return h('div', { className: 'st-list' }, shownEvents.map(event => h(EventCard, {
         key: event.seq,
-        className: 'st-card st-event',
-        open: needle !== '',
-      },
-      h('summary', { className: 'st-card-summary' },
-        h('span', { className: 'st-event-seq' }, '#' + event.seq),
-        h('span', { className: 'st-event-type' }, event.type),
-        h('span', { className: 'st-size' }, formatClock(event.time)),
-        h('span', { className: 'st-event-text' }, summarizeEvent(event))),
-      h(Json, { value: event, t }))))
+        event,
+        cache: eventCache,
+        needle,
+        t,
+      })))
     }
 
     const kpiRows = (t) => {
@@ -591,6 +683,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           disabled: paging,
           onClick: loadOlder,
         }, paging ? t('loadingOlder') : t('older'))),
+      pageFailure === null ? null : h('p', { className: 'st-note', role: 'alert' }, errorText(pageFailure, t)),
       steps.length === 0
         ? h('p', { className: 'st-empty' }, t('noSteps'))
         : h('div', { className: 'st-steps' }, [...steps].reverse().map((step) => {
@@ -671,7 +764,9 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
             onChange: event => setQuery(event.target.value),
           }),
           h('span', { className: 'st-count', role: 'status' }, t('shown', { count: shownCount, total: totalCount }))),
+        // Keyed by step, so an expanded message or an open event does not carry into the next step.
         h('div', {
+          key: selectedKey,
           className: 'st-panel',
           role: 'tabpanel',
           id: uid.current + '-panel-' + tab,

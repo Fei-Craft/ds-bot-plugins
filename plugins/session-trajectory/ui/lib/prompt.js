@@ -120,7 +120,7 @@ export function normalizePrompt(prompt) {
   const list = Array.isArray(prompt?.messages) ? prompt.messages : []
   const messages = list.map((message, index) => normalizeMessage(message, index))
   const system = prompt?.system && typeof prompt.system === 'object'
-    && !messages.some(message => message.id === str(prompt.system.id))
+    && !messages.some(message => message.id === str(prompt.system.id) || message.role === 'system')
     ? normalizeMessage(prompt.system, -1)
     : null
   const byRole = {}

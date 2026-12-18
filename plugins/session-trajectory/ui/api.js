@@ -31,7 +31,7 @@ export function createApi({ fetchImpl, timeoutMs = 40_000 } = {}) {
       if (!body.ok) throw failure(body.error?.message ?? 'The host refused the request', body.error?.code ?? 'bot/error')
       return body.value
     } catch (error) {
-      if (error?.name === 'AbortError' || error?.name === 'TimeoutError') {
+      if (error?.name === 'TimeoutError') {
         throw failure(`The request timed out after ${Math.round(timeoutMs / 1000)}s`, 'timeout')
       }
       throw error

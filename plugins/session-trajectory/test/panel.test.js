@@ -206,7 +206,7 @@ test('the pane lists the session steps and opens the latest one', async () => {
     assert.match(text, /Session trajectory/)
     assert.match(text, /Turn 2 · Step 1/)
     assert.match(text, /Turn 1 · Step 1/)
-    assert.match(text, /1k tok/)
+    assert.match(text, /1\.1k tok/)
     assert.match(text, /48 tok/)
     assert.match(text, /Duration/)
     assert.match(text, /The reader wants a\.txt\./)
@@ -236,7 +236,7 @@ test('opening an older step reads its prompt and its own events', async () => {
     assert.ok(host.asked.some(entry => entry.endpoint === 'session-page' && entry.payload.beforeSeq === journal.second))
     const text = textOf(tree)
     assert.match(text, /Read a\.txt and tell me what it says\./)
-    assert.match(text, /1,020 \(100 uncached in · 900 cache read · 20 out\)/)
+    assert.match(text, /1,080 \(160 uncached in · 900 cache read · 20 out\)/)
     assert.match(text, /mock\/one/)
     assert.match(text, /completed/)
     assert.match(text, /Failed attempts/)
@@ -270,7 +270,7 @@ test('the tools and events tabs show the step journal', async () => {
     assert.match(events, /assistant\/message/)
     assert.match(events, /tool\/call/)
     assert.match(events, /step\/start/)
-    assert.equal(findAll(tree, hasClass('st-event')).length, 11)
+    assert.equal(findAll(tree, hasClass('st-event')).length, 13)
   } finally {
     react.unmount()
   }
@@ -293,6 +293,19 @@ test('search filters the step and marks the matches', async () => {
 
     const user = findAll(tree, node => node.props?.['aria-pressed'] === false && textOf(node).startsWith('User'))
     assert.equal(user.length, 1)
+
+    find(tree, node => node.props?.type === 'search').props.onChange({ target: { value: 'every step of the build' } })
+    tree = await show(react, element)
+    const body = find(tree, hasClass('st-message')).children[1]
+    const shown = textOf(body)
+    assert.match(shown, /every step of the build/)
+    assert.ok(shown.length < 900, 'the preview stays short under a search: ' + shown.length)
+    assert.equal(findAll(body, node => textOf(node).startsWith('Show all')).length, 1)
+    find(body, node => textOf(node).startsWith('Show all')).props.onClick()
+    tree = await show(react, element)
+    const whole = textOf(find(tree, hasClass('st-message')).children[1])
+    assert.ok(whole.length > 1400, 'Show all reveals the whole message: ' + whole.length)
+    assert.equal(findAll(tree, hasClass('st-message'))[0].children[1].children.filter(node => textOf(node).startsWith('Show all')).length, 0)
   } finally {
     react.unmount()
   }
@@ -414,6 +427,72 @@ test('older steps are paged with the cursor the host returned', async () => {
     assert.equal(findAll(tree, hasClass('st-step')).length, 1)
     assert.match(textOf(tree), /Turn 1 · Step 1/)
     assert.equal(findAll(tree, node => textOf(node) === 'Newest steps').length, 1)
+    const pagedFrom = asked.findIndex(entry => entry.endpoint === 'session-trace' && entry.payload.beforeSeq === journal.second)
+    const pages = asked.slice(pagedFrom).filter(entry => entry.endpoint === 'session-page')
+    assert.ok(pages.length > 0)
+    assert.ok(pages.every(entry => entry.payload.beforeSeq === journal.second),
+      'the newest step of an older page ends where the page was cut: ' + JSON.stringify(pages.map(entry => entry.payload)))
+  } finally {
+    react.unmount()
+  }
+})
+
+test('a failed older page is reported next to the button', async () => {
+  const journal = buildJournal()
+  const host = createHost(journal)
+  let traces = 0
+  const call = async (endpoint, payload = {}, signal) => {
+    if (endpoint === 'session-trace' && payload.beforeSeq !== undefined) {
+      traces += 1
+      throw Object.assign(new Error('The Classic session journal could not be read'), { code: 'bot/unavailable' })
+    }
+    const value = await host.call(endpoint, payload, signal)
+    if (endpoint === 'session-trace' && traces === 0) {
+      traces += 1
+      return { ...value, nextBeforeSeq: journal.second }
+    }
+    return value
+  }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0, storage: { getItem: () => 'en', setItem() {} } })
+  const element = react.createElement(Pane, { sessionId: 'classic-a', visible: true })
+  try {
+    let tree = await show(react, element)
+    findAll(tree, node => textOf(node) === 'Older steps')[0].props.onClick()
+    tree = await show(react, element)
+    const alert = find(tree, node => node.props?.role === 'alert')
+    assert.match(textOf(alert), /journal could not be read/)
+    assert.equal(findAll(tree, hasClass('st-step')).length, 2, 'the list stays on the page it had')
+    assert.equal(findAll(tree, node => textOf(node) === 'Older steps').length, 1)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('the pane re-reads only a stale session when it becomes visible again', async () => {
+  const journal = buildJournal()
+  const host = createHost(journal)
+  let clock = T0 + 60_000
+  const react = createReact()
+  const Pane = createPane(react, { call: host.call, now: () => clock, storage: { getItem: () => 'en', setItem() {} } })
+  const shown = react.createElement(Pane, { sessionId: 'classic-a', visible: true, active: true })
+  const hidden = react.createElement(Pane, { sessionId: 'classic-a', visible: false, active: false })
+  const reads = () => host.asked.filter(entry => entry.endpoint === 'session-trace').length
+  try {
+    await show(react, shown)
+    assert.equal(reads(), 1)
+    await show(react, hidden)
+    await show(react, shown)
+    assert.equal(reads(), 1, 'a fresh session is not read again')
+    clock += 30_000
+    await show(react, hidden)
+    await show(react, shown)
+    assert.equal(reads(), 2, 'a stale session is read again')
+    const before = host.asked.length
+    findAll(react.render(shown), node => textOf(node) === 'Refresh')[0].props.onClick()
+    await show(react, shown)
+    assert.equal(reads(), 3, 'Refresh always reads')
+    assert.ok(host.asked.length > before)
   } finally {
     react.unmount()
   }

@@ -22,7 +22,7 @@ export function buildJournal({ open = false } = {}) {
   }
   const system = message('sys-1', 'system', [{ type: 'text', text: 'You are a careful assistant.' }], { kind: 'system-prompt' })
   const user = message('user-1', 'user', [
-    { type: 'text', text: 'Read a.txt and tell me what it says.' },
+    { type: 'text', text: 'Read a.txt and tell me what it says. ' + 'The file lists every step of the build. '.repeat(40) },
     { type: 'image', attachment: { attachmentId: 'sha256:abc', name: 'shot.png', mediaType: 'image/png', width: 800, height: 600, bytes: 2048 } },
   ], { kind: 'user' })
 
@@ -31,7 +31,13 @@ export function buildJournal({ open = false } = {}) {
   add('system/message', { turn: 1, step: 1, message: system }, 10, { surfaceOp: 'append' })
   add('user/message', user, 10, { surfaceOp: 'append' })
   add('request/header', { header: { config: { provider: 'mock', model: 'one', reasoningEffort: 'high' }, tools: [{ name: 'read_file', description: 'Read a file', parameters: {} }] }, reason: 'initial' })
-  add('assistant/attempt', { turn: 1, step: 1, stream: [] }, 50)
+  add('llm/retry-started', { turn: 1, step: 1 }, 20)
+  add('assistant/attempt', {
+    turn: 1,
+    step: 1,
+    stream: [{ type: 'chunk', time: time + 30, chunk: { type: 'usage', usage: { inputTokens: 60, outputTokens: 0, totalTokens: 60 } } }],
+  }, 50)
+  add('llm/retry-started', { turn: 1, step: 1 }, 5)
   const streamStart = time + 300
   add('assistant/message', {
     turn: 1,

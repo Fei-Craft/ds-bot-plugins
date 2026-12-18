@@ -34,6 +34,11 @@ by avatasia (MIT). See [NOTICE.md](./NOTICE.md) for what was adapted.
 | Step index, recorded prompt | `session-trace` | the steps, and one step's prompt and request header |
 | Timing, tokens, tool calls, raw events | `session-page` | the step's journal events |
 
+Token figures count one row per billed attempt, the way the host's own usage fold
+does: a retry is a separate attempt, a later sample of the same attempt replaces
+the earlier one, and an attempt that reported its usage only in its stream is
+counted from there. So a retried step's total matches the host's Usage page.
+
 The panel runs in DS Bot's renderer and reaches the host through the same-origin
 `api/bot` route. It makes no other network request and ships no dependency.
 

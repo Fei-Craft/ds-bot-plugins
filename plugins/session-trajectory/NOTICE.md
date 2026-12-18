@@ -38,8 +38,9 @@ token usage and tool results are read from the journal events the host's
 - **Figures come from the journal, not from the trace.** `session-trace` carries
   no usage and no timing. The panel reads the selected step's events through
   `session-page` and derives duration, first-token and model time, reasoning
-  time, token accounting, failed attempts and tool outcomes from them. A step the
-  host could only partly page is marked as such.
+  time, token accounting, failed attempts and tool outcomes from them. Token
+  figures count one row per billed attempt, as the host's own usage fold does. A
+  step the host could only partly page is marked as such.
 - **Figures for the newest steps load in the background.** The list shows tokens,
   duration and tool counts for the newest twelve steps; an older step gets its
   figures when it is opened.

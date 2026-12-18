@@ -116,6 +116,16 @@ export function streamTiming(stream) {
 
 const USAGE_FIELDS = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'totalTokens']
 
+/** The token accounting a model stream reported, from its last usage chunk. */
+export function usageChunk(stream) {
+  if (!Array.isArray(stream)) return undefined
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const record = stream[index]
+    if (record?.type === 'chunk' && record.chunk?.type === 'usage') return record.chunk.usage
+  }
+  return undefined
+}
+
 /** Add one call's token accounting to a running sum; absent fields stay absent. */
 export function mergeUsage(total, usage) {
   if (!usage || typeof usage !== 'object') return total
@@ -173,6 +183,10 @@ export function stepMetrics(events, range, { complete = true } = {}) {
     complete,
   }
   const calls = new Map()
+  // One billed row per attempt, as the host's own usage fold counts them: a later sample
+  // of the same attempt replaces the earlier one, and a retry begins a new attempt.
+  const billed = new Map()
+  let retries = 0
   let usage = null
   let timing = null
   let lastTime = null
@@ -197,21 +211,27 @@ export function stepMetrics(events, range, { complete = true } = {}) {
         }
         break
       }
-      case 'assistant/message': {
+      case 'llm/retry-started':
+        if (mine) retries += 1
+        break
+      case 'assistant/message':
+      case 'assistant/attempt': {
         if (!mine) break
-        usage = mergeUsage(usage, data.usage)
-        const source = data.message?.source
-        if (source && typeof source === 'object') {
-          metrics.provider = str(source.provider) ?? metrics.provider
-          metrics.model = str(source.model) ?? metrics.model
+        if (event.type === 'assistant/attempt') {
+          metrics.attempts += 1
+        } else {
+          const source = data.message?.source
+          if (source && typeof source === 'object') {
+            metrics.provider = str(source.provider) ?? metrics.provider
+            metrics.model = str(source.model) ?? metrics.model
+          }
+          if (data.interrupted === true) metrics.interrupted = true
+          timing = streamTiming(data.stream) ?? timing
         }
-        if (data.interrupted === true) metrics.interrupted = true
-        timing = streamTiming(data.stream) ?? timing
+        const reported = (event.type === 'assistant/message' ? data.usage : undefined) ?? usageChunk(data.stream)
+        if (reported !== undefined && reported !== null) billed.set(retries, reported)
         break
       }
-      case 'assistant/attempt':
-        if (mine) metrics.attempts += 1
-        break
       case 'tool/call': {
         if (!mine) break
         const callId = str(data.callId) ?? ''
@@ -235,6 +255,7 @@ export function stepMetrics(events, range, { complete = true } = {}) {
         break
     }
   }
+  for (const row of billed.values()) usage = mergeUsage(usage, row)
   metrics.usage = usage
   metrics.toolCalls = calls.size
   for (const call of calls.values()) {
@@ -351,12 +372,16 @@ export function summarizeEvent(event) {
   }
 }
 
-/** Whether an event's type, summary or payload contains the needle. */
-export function eventMatches(event, needle) {
+/**
+ * Whether an event's type, summary or payload contains the needle. `text` is the
+ * payload's lower-cased JSON when the caller already holds it.
+ */
+export function eventMatches(event, needle, text) {
   const query = typeof needle === 'string' ? needle.trim().toLowerCase() : ''
   if (query === '') return true
   if (typeof event?.type === 'string' && event.type.toLowerCase().includes(query)) return true
   if (summarizeEvent(event).toLowerCase().includes(query)) return true
+  if (typeof text === 'string') return text.includes(query)
   try {
     return JSON.stringify(event?.data ?? null).toLowerCase().includes(query)
   } catch {

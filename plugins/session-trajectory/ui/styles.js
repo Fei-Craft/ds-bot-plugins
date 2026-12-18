@@ -17,9 +17,11 @@ export const panelCss = `
 .st-btn:focus-visible, .st-step:focus-visible, .st-select:focus-visible, .st-search:focus-visible, .st-link:focus-visible,
 .st-card-summary:focus-visible, .st-block-title:focus-visible { outline: 2px solid var(--bt-accent, #4d6bfe); outline-offset: 2px; }
 .st-btn:disabled { opacity: .45; cursor: not-allowed; }
-.st-btn[aria-pressed="true"], .st-tab[aria-selected="true"] { background: var(--bt-ink, #141414); color: var(--bt-main, #fcfcfc); border-color: transparent; }
 .st-btn-ghost { border-color: transparent; background: transparent; color: var(--bt-ink-2, rgba(20,20,20,.6)); padding: 0 8px; }
 .st-btn-ghost:hover { color: var(--bt-ink, #141414); }
+/* A pressed control keeps its own colours under the pointer, so it stays readable. */
+.st-btn[aria-pressed="true"], .st-tab[aria-selected="true"],
+.st-btn[aria-pressed="true"]:hover, .st-tab[aria-selected="true"]:hover { background: var(--bt-ink, #141414); color: var(--bt-main, #fcfcfc); border-color: transparent; }
 .st-select { width: 100%; min-width: 0; height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--bt-line-2, rgba(20,20,20,.15));
   background: var(--bt-card, #ffffff); color: inherit; font: inherit; }
 .st-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }

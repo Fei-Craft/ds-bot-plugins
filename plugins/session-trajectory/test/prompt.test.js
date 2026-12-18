@@ -55,6 +55,8 @@ test('normalizePrompt keeps a system prompt the messages already carry out of th
   const normalized = normalizePrompt({ messages: [prompt.system, ...prompt.messages], system: prompt.system })
   assert.equal(normalized.system, null)
   assert.equal(normalized.counts.byRole.system, 1)
+  const byRole = normalizePrompt({ messages: [{ role: 'system', content: [] }, ...prompt.messages], system: prompt.system })
+  assert.equal(byRole.system, null, 'a system message the list already carries is not shown twice')
   const empty = normalizePrompt(null)
   assert.deepEqual(empty.messages, [])
   assert.equal(empty.header, null)

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import {
   eventMatches, mergeUsage, normalizeRecords, stepMetrics, stepRanges, streamTiming, summarizeEvent,
-  toolCallsOf, turnRollups, usageTotal,
+  toolCallsOf, turnRollups, usageChunk, usageTotal,
 } from '../ui/lib/journal.js'
 import { buildJournal, T0 } from './fixtures.js'
 
@@ -48,7 +48,7 @@ test('stepMetrics reads duration, model, usage, attempts and the turn outcome of
   assert.equal(metrics.closed, true)
   assert.equal(metrics.provider, 'mock')
   assert.equal(metrics.model, 'one')
-  assert.deepEqual(metrics.usage, { inputTokens: 100, outputTokens: 20, cacheReadTokens: 900, totalTokens: 1020 })
+  assert.deepEqual(metrics.usage, { inputTokens: 160, outputTokens: 20, cacheReadTokens: 900, totalTokens: 1080 })
   assert.equal(metrics.attempts, 1)
   assert.equal(metrics.finishReason, 'completed')
   assert.equal(metrics.toolCalls, 1)
@@ -134,6 +134,39 @@ test('toolCallsOf pairs a call with its result and keeps the failure', () => {
   assert.equal(failed.durationMs, 80)
 })
 
+test('stepMetrics bills one row per attempt, as the host folds usage', () => {
+  const range = { key: '1:1', turn: 1, step: 1, startSeq: 0, endSeq: null }
+  const start = { seq: 0, time: 1, type: 'step/start', data: { turn: 1, step: 1 } }
+  const attempt = (seq, usage) => ({
+    seq,
+    time: seq,
+    type: 'assistant/attempt',
+    data: { turn: 1, step: 1, stream: [{ type: 'chunk', time: seq, chunk: { type: 'usage', usage } }] },
+  })
+  const message = (seq, usage, streamUsage) => ({
+    seq,
+    time: seq,
+    type: 'assistant/message',
+    data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'x' }] }, stream: [], ...(usage ? { usage } : {}), ...(streamUsage ? { stream: [{ type: 'chunk', time: seq, chunk: { type: 'usage', usage: streamUsage } }] } : {}) },
+  })
+  const retry = seq => ({ seq, time: seq, type: 'llm/retry-started', data: { turn: 1, step: 1 } })
+
+  const replaced = stepMetrics([start, attempt(1, { inputTokens: 10, outputTokens: 5 }), message(2, { inputTokens: 20, outputTokens: 7 })], range)
+  assert.deepEqual(replaced.usage, { inputTokens: 20, outputTokens: 7 }, 'a later sample of the same attempt replaces the earlier one')
+  assert.equal(replaced.attempts, 1)
+
+  const retried = stepMetrics([start, retry(1), attempt(2, { inputTokens: 10, outputTokens: 5 }), retry(3), message(4, { inputTokens: 20, outputTokens: 7 })], range)
+  assert.deepEqual(retried.usage, { inputTokens: 30, outputTokens: 12 }, 'a retry begins a new billed attempt')
+
+  const fromStream = stepMetrics([start, message(1, undefined, { inputTokens: 3, outputTokens: 4 })], range)
+  assert.deepEqual(fromStream.usage, { inputTokens: 3, outputTokens: 4 }, 'a message without usage falls back to its stream')
+
+  const none = stepMetrics([start, { seq: 1, time: 2, type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [] } }], range)
+  assert.equal(none.usage, null)
+  assert.equal(usageChunk([]), undefined)
+  assert.equal(usageChunk([{ type: 'chunk', chunk: { type: 'finish' } }]), undefined)
+})
+
 test('usage helpers add only the fields the adapter reported', () => {
   assert.equal(mergeUsage(null, undefined), null)
   assert.deepEqual(mergeUsage({ inputTokens: 1 }, { inputTokens: 2, outputTokens: 3 }), { inputTokens: 3, outputTokens: 3 })
@@ -149,7 +182,7 @@ test('turnRollups sums the steps whose figures are known', () => {
   const rollups = turnRollups(list, byKey)
   assert.deepEqual([...rollups.keys()], [1, 2])
   assert.equal(rollups.get(1).steps, 1)
-  assert.equal(rollups.get(1).usage.totalTokens, 1020)
+  assert.equal(rollups.get(1).usage.totalTokens, 1080)
   assert.equal(turnRollups(list, new Map()).size, 0)
 })
 
@@ -163,5 +196,8 @@ test('summarizeEvent and eventMatches name and find an event', () => {
   assert.equal(eventMatches(call, 'a.txt'), true)
   assert.equal(eventMatches(call, 'step/start'), false)
   assert.equal(eventMatches(call, ''), true)
+  assert.equal(eventMatches(call, 'call-1', '{"callId":"call-1"}'), true)
+  assert.equal(eventMatches(call, 'call-1', '{"callId":"other"}'), false)
+  assert.equal(eventMatches(call, 'call-1'), true)
   assert.equal(summarizeEvent({ type: 'plugin:custom', data: {} }), '')
 })
