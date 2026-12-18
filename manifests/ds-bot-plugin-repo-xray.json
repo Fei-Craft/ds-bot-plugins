@@ -1,0 +1,29 @@
+{
+  "id": "dsh:ds-bot-plugin-repo-xray",
+  "name": "Repo X-Ray",
+  "description": "Sidebar app that turns a Git repository's commit history into a code map: where change concentrates, which files are both hot and bug-prone, who owns what, how commit cadence moves and how much of the history is firefighting. Reads DS Bot's own api/bot route only, with no external network and no dependencies. Follows the design and metrics of yujiachen-y's repo-xray (MIT).",
+  "author": "klarkxy",
+  "version": "0.1.0",
+  "category": "dev",
+  "kind": "dsh",
+  "tags": [
+    "ds-bot",
+    "dsh-plugin",
+    "sidebar",
+    "git",
+    "code-map",
+    "analytics"
+  ],
+  "homepage": "https://github.com/Fei-Craft/ds-bot-plugins/tree/main/plugins/repo-xray",
+  "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+  "install": {
+    "packageName": "ds-bot-plugin-repo-xray",
+    "spec": "github:Fei-Craft/ds-bot-plugins#ff94c66e2e3a4bcd895e2599fdde0102cdbbe935&path:plugins/repo-xray"
+  },
+  "locales": {
+    "zh": {
+      "name": "仓库 X 光",
+      "description": "侧边栏应用：把 Git 仓库的提交历史变成一张代码地图，看清改动集中在哪里、哪些文件既热又常出 bug、谁负责什么、提交节奏如何、救火提交占多少。只走 DS Bot 自身的 api/bot 通道，不访问外部网络，无第三方依赖。设计与指标沿自 yujiachen-y 的 repo-xray（MIT）。"
+    }
+  }
+}
