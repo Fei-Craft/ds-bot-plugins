@@ -16,7 +16,7 @@
   "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
   "install": {
     "packageName": "ds-bot-plugin-git-commit-tree",
-    "spec": "github:Fei-Craft/ds-bot-plugins#7e4ca098df38f52b631b7e8efacd4354b451e838&path:plugins/git-commit-tree"
+    "spec": "github:Fei-Craft/ds-bot-plugins#7ab858b0fc2f66b2949ae69fae17400a05e1180f&path:plugins/git-commit-tree"
   },
   "locales": {
     "zh": {
