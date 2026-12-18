@@ -91,7 +91,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-mcp-call-lens",
-        "spec": "github:Fei-Craft/ds-bot-plugins#bff05e70e07c6ac9bfa9afa7c501a9b78285e86d&path:plugins/mcp-call-lens"
+        "spec": "github:Fei-Craft/ds-bot-plugins#59799835f32cb21ccde572fa7a57212669805910&path:plugins/mcp-call-lens"
       },
       "locales": {
         "zh": {
