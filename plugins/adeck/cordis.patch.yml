@@ -1,0 +1,4 @@
+- insert:
+    - id: adeck-compat
+      name: ds-bot-plugin-adeck
+      config: {}
