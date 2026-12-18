@@ -761,15 +761,17 @@ test('a session change kills the CLI children still running under the old genera
     const dir = mkdtempSync(join(tmpdir(), `dsb-bw-kill-${name}-`))
     t.after(() => rmSync(dir, { recursive: true, force: true }))
     const fake = writeFakeCli(dir, 'bw')
-    fake.setState({ status: 'locked', hangMsFor: { unlock: 5000 } })
-    const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' }, timeoutMs: 20_000 })
+    // The hang is far longer than the abort budget, so only a real cancellation
+    // settles this call in time.
+    fake.setState({ status: 'locked', hangMsFor: { unlock: 20_000 } })
+    const driver = createBitwardenDriver({ bwBin: fake.bin, bwBinArgs: fake.binArgs, env: { BW_SESSION: '' }, timeoutMs: 60_000 })
     const started = Date.now()
     const unlocking = driver.unlock({ backend: 'bw' }, 'fake-master-pass').then(() => null, error => error)
-    await waitFor(() => fake.calls().some(call => call.args[0] === 'unlock'))
+    await waitFor(() => fake.calls().some(call => call.args[0] === 'unlock'), 30_000)
     act(driver)
     const error = await unlocking
     assert.equal(error?.code, code, name)
-    assert.equal(Date.now() - started < 4000, true, `${name} must abort the in-flight child instead of waiting for it`)
+    assert.equal(Date.now() - started < 10_000, true, `${name} must abort the in-flight child instead of waiting for it`)
     await new Promise(resolve => setTimeout(resolve, 500))
     assert.equal(fake.finished().length, 0, `${name} must leave no child running`)
     driver.dispose()
