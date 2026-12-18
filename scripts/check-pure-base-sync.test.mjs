@@ -35,14 +35,14 @@ function makeRepo() {
     mkdirSync(dirname(full), { recursive: true })
     writeFileSync(full, content)
   }
-  git(['init', '-b', 'dev'])
+  git(['init', '-b', 'main'])
   git(['config', 'user.email', 'test@example.com'])
   git(['config', 'user.name', 'Test User'])
-  write('ds-bot/src/client/app.js', 'export const a = 1\n')
-  write('ds-bot/client.js', '// bundle v0\n')
-  write('ds-bot/src/shared/release-notes.json', '{"0.3.10":{}}\n')
-  write('ds-bot/src/shared/release-notes-generated.js', 'export const notes = {}\n')
-  write('ds-bot/index.js', 'export const host = 1\n')
+  write('scripts/build-registry.mjs', '// registry builder v1\n')
+  write('manifests/alpha.json', '{"id":"dsh:alpha"}\n')
+  write('manifests/beta.json', '{"id":"dsh:beta"}\n')
+  write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta"]}\n')
+  write('plugins/alpha/index.js', 'export const alpha = 1\n')
   write('README.md', '# Base\n')
   git(['add', '.'])
   git(['commit', '-m', 'initial'])
@@ -62,110 +62,110 @@ describe('checkPureBaseSync', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/other.js', 'export const other = true\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/other/index.js', 'export const other = true\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev advance'])
-      const devTip = repo.git(['rev-parse', 'HEAD'])
+      repo.git(['commit', '-m', 'main advance'])
+      const mainTip = repo.git(['rev-parse', 'HEAD'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'clean-base-merge')
-      assert.equal(result.baseTip, devTip)
+      assert.equal(result.baseTip, mainTip)
       assert.deepEqual(result.changedFiles, [])
     } finally {
       repo.cleanup()
     }
   })
 
-  it('accepts chained pure merges across multiple dev advances against the original approved SHA', () => {
+  it('accepts chained pure merges across multiple main advances against the original approved SHA', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const approvedSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev1.js', 'export const d = 1\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main1.js', 'export const d = 1\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev 1'])
+      repo.git(['commit', '-m', 'main 1'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev2.js', 'export const d = 2\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main2.js', 'export const d = 2\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev 2'])
-      const dev2 = repo.git(['rev-parse', 'HEAD'])
+      repo.git(['commit', '-m', 'main 2'])
+      const main2 = repo.git(['rev-parse', 'HEAD'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
-      // Another PR lands on dev before triage runs.
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev3.js', 'export const d = 3\n')
+      // Another PR lands on main before triage runs.
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main3.js', 'export const d = 3\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev 3'])
+      repo.git(['commit', '-m', 'main 3'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha: approvedSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
-      assert.equal(result.baseTip, dev2)
+      assert.equal(result.baseTip, main2)
     } finally {
       repo.cleanup()
     }
   })
 
-  it('rejects an unreviewed commit followed by a pure dev merge when checked against the approved SHA', () => {
+  it('rejects an unreviewed commit followed by a pure main merge when checked against the approved SHA', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'approved work'])
       const approvedSha = repo.git(['rev-parse', 'HEAD'])
 
-      // Unreviewed commit pushed before a pure dev merge (simulates dropped intermediate synchronize run).
-      repo.write('ds-bot/src/host/unreviewed.js', 'export const sneaky = true\n')
+      // Unreviewed commit pushed before a pure main merge (simulates dropped intermediate synchronize run).
+      repo.write('plugins/unreviewed.js', 'export const sneaky = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'unreviewed commit'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev1.js', 'export const d = 1\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main1.js', 'export const d = 1\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev advance'])
+      repo.git(['commit', '-m', 'main advance'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
       const liveHeadSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha: approvedSha,
         afterSha: liveHeadSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'non-merge-commit')
@@ -174,107 +174,107 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('accepts two successive clean dev syncs even when both sides reconciled an identical edit on sync 1 and dev edited it again on sync 2', () => {
+  it('accepts two successive clean main syncs even when both sides reconciled an identical edit on sync 1 and main edited it again on sync 2', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/index.js', 'export const host = 2\n')
+      repo.write('plugins/alpha/index.js', 'export const alpha = 2\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr sets host=2'])
+      repo.git(['commit', '-m', 'pr sets alpha=2'])
       const approvedSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/index.js', 'export const host = 2\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/alpha/index.js', 'export const alpha = 2\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev also sets host=2'])
+      repo.git(['commit', '-m', 'main also sets alpha=2'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/index.js', 'export const host = 3\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/alpha/index.js', 'export const alpha = 3\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev advances host=3'])
-      const dev2 = repo.git(['rev-parse', 'HEAD'])
+      repo.git(['commit', '-m', 'main advances alpha=3'])
+      const main2 = repo.git(['rev-parse', 'HEAD'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha: approvedSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'clean-base-merge')
-      assert.equal(result.baseTip, dev2)
+      assert.equal(result.baseTip, main2)
     } finally {
       repo.cleanup()
     }
   })
 
-  it('accepts release-notes rebuild when PR only changes build-release-notes.mjs and dev updates CHANGELOG.md', () => {
+  it('accepts registry.json rebuild when PR only changes build-registry.mjs and main adds a manifest', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/scripts/build-release-notes.mjs', 'export const limit = 9\n')
+      repo.write('scripts/build-registry.mjs', 'export const limit = 9\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr updates notes generator'])
+      repo.git(['commit', '-m', 'pr updates registry builder'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('CHANGELOG.md', '## v0.4.0\n- item\n')
+      repo.git(['checkout', 'main'])
+      repo.write('manifests/gamma.json', '{"id":"dsh:gamma"}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev updates changelog'])
+      repo.git(['commit', '-m', 'main adds gamma manifest'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
-      repo.write('ds-bot/src/shared/release-notes-generated.js', 'export const notes = { limit: 9 }\n')
-      repo.write('ds-bot/client.js', '// rebuilt with new release notes\n')
-      repo.git(['add', 'ds-bot/src/shared/release-notes-generated.js', 'ds-bot/client.js'])
-      repo.git(['commit', '-m', 'Rebuild client.js after merging dev'])
+      repo.git(['merge', '--no-edit', 'main'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta","dsh:gamma"]}\n')
+      repo.git(['add', 'registry.json'])
+      repo.git(['commit', '-m', 'Rebuild registry.json after merging main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
+      assert.deepEqual(result.changedFiles, ['registry.json'])
     } finally {
       repo.cleanup()
     }
   })
 
-  it('accepts a merge with ds-bot/client.js-only conflict resolved by rebuilding client.js (merge-dev.sh flow)', () => {
+  it('accepts a registry.json-only conflict resolved by rebuilding registry.json after another plugin PR lands on main', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/client/pr.js', 'export const pr = 1\n')
-      repo.write('ds-bot/client.js', '// bundle pr\n')
+      repo.write('manifests/pr.json', '{"id":"dsh:pr"}\n')
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta","dsh:pr"]}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr client work'])
+      repo.git(['commit', '-m', 'pr adds manifest and registry entry'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/client/dev.js', 'export const dev = 1\n')
-      repo.write('ds-bot/client.js', '// bundle dev\n')
+      repo.git(['checkout', 'main'])
+      repo.write('manifests/main.json', '{"id":"dsh:main"}\n')
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta","dsh:main"]}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev client work'])
+      repo.git(['commit', '-m', 'main adds another plugin manifest'])
 
       repo.git(['checkout', 'feat/pr'])
-      const mergeAttempt = spawnSync('git', ['merge', '--no-edit', 'dev'], {
+      const mergeAttempt = spawnSync('git', ['merge', '--no-edit', 'main'], {
         cwd: repo.dir,
         encoding: 'utf8',
         env: repo.gitEnv,
       })
       assert.equal(mergeAttempt.status, 1)
-      repo.write('ds-bot/client.js', '// bundle rebuilt from pr + dev\n')
-      repo.git(['add', 'ds-bot/client.js'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta","dsh:main","dsh:pr"]}\n')
+      repo.git(['add', 'registry.json'])
       repo.git(['commit', '--no-edit'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
@@ -282,76 +282,74 @@ describe('checkPureBaseSync', () => {
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
-      assert.deepEqual(result.changedFiles, ['ds-bot/client.js'])
+      assert.deepEqual(result.changedFiles, ['registry.json'])
     } finally {
       repo.cleanup()
     }
   })
 
-  it('accepts clean merge + Rebuild client.js and release-notes-generated.js when both sides touch their inputs', () => {
+  it('accepts clean merge + Rebuild registry.json when both sides touch manifests', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/client/pr.js', 'export const pr = 1\n')
-      repo.write('ds-bot/src/shared/release-notes.json', '{"0.3.10":{},"0.4.0":{"pr":true}}\n')
+      repo.write('manifests/pr.json', '{"id":"dsh:pr"}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr client and notes work'])
+      repo.git(['commit', '-m', 'pr adds manifest'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/client/dev.js', 'export const dev = 1\n')
-      repo.write('CHANGELOG.md', '## v0.4.0\n')
+      repo.git(['checkout', 'main'])
+      repo.write('manifests/main.json', '{"id":"dsh:main"}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev client and changelog work'])
+      repo.git(['commit', '-m', 'main adds another manifest'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
-      repo.write('ds-bot/client.js', '// rebuilt after clean merge\n')
-      repo.write('ds-bot/src/shared/release-notes-generated.js', 'export const notes = { v: 2 }\n')
-      repo.git(['add', 'ds-bot/client.js', 'ds-bot/src/shared/release-notes-generated.js'])
-      repo.git(['commit', '-m', 'Rebuild client.js after merging dev'])
+      repo.git(['merge', '--no-edit', 'main'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta","dsh:main","dsh:pr"]}\n')
+      repo.git(['add', 'registry.json'])
+      repo.git(['commit', '-m', 'Rebuild registry.json after merging main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
+      assert.deepEqual(result.changedFiles, ['registry.json'])
     } finally {
       repo.cleanup()
     }
   })
 
-  it('accepts a release-notes-generated.js-only conflict resolved by rebuilding the bundle', () => {
+  it('accepts a registry.json-only conflict resolved inside the merge commit', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/shared/release-notes-generated.js', 'export const notes = { a: 1 }\n')
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["pr"]}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr notes'])
+      repo.git(['commit', '-m', 'pr registry'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/shared/release-notes-generated.js', 'export const notes = { b: 2 }\n')
+      repo.git(['checkout', 'main'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["main"]}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev notes'])
+      repo.git(['commit', '-m', 'main registry'])
 
       repo.git(['checkout', 'feat/pr'])
-      const mergeAttempt = spawnSync('git', ['merge', '--no-edit', 'dev'], {
+      const mergeAttempt = spawnSync('git', ['merge', '--no-edit', 'main'], {
         cwd: repo.dir,
         encoding: 'utf8',
         env: repo.gitEnv,
       })
       assert.equal(mergeAttempt.status, 1)
-      repo.write('ds-bot/src/shared/release-notes-generated.js', 'export const notes = { a: 1, b: 2 }\n')
-      repo.git(['add', 'ds-bot/src/shared/release-notes-generated.js'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["main","pr"]}\n')
+      repo.git(['add', 'registry.json'])
       repo.git(['commit', '--no-edit'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
@@ -359,46 +357,80 @@ describe('checkPureBaseSync', () => {
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, true)
       assert.equal(result.reason, 'base-merge-with-generated-rebuild')
-      assert.deepEqual(result.changedFiles, ['ds-bot/src/shared/release-notes-generated.js'])
+      assert.deepEqual(result.changedFiles, ['registry.json'])
     } finally {
       repo.cleanup()
     }
   })
 
-  it('rejects unprompted ds-bot/client.js tampering when base only touched unrelated files', () => {
+  it('rejects unprompted registry.json tampering when base only touched unrelated files', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr host work'])
+      repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
+      repo.git(['checkout', 'main'])
       repo.write('README.md', '# Updated docs\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'docs update'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-commit', '--no-ff', 'dev'])
-      repo.write('ds-bot/client.js', '// tampered during unrelated docs merge\n')
-      repo.git(['add', 'ds-bot/client.js'])
-      repo.git(['commit', '-m', 'Merge dev'])
+      repo.git(['merge', '--no-commit', '--no-ff', 'main'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["tampered"]}\n')
+      repo.git(['add', 'registry.json'])
+      repo.git(['commit', '-m', 'Merge main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'unexpected-generated-change')
-      assert.deepEqual(result.changedFiles, ['ds-bot/client.js'])
+      assert.deepEqual(result.changedFiles, ['registry.json'])
+    } finally {
+      repo.cleanup()
+    }
+  })
+
+  it('rejects a registry.json rebuild commit after a clean main merge when the main side did not touch manifests', () => {
+    const repo = makeRepo()
+    try {
+      repo.git(['checkout', '-b', 'feat/pr'])
+      repo.write('manifests/pr.json', '{"id":"dsh:pr"}\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'pr adds manifest'])
+      const beforeSha = repo.git(['rev-parse', 'HEAD'])
+
+      repo.git(['checkout', 'main'])
+      repo.write('README.md', '# Updated docs\n')
+      repo.git(['add', '.'])
+      repo.git(['commit', '-m', 'docs update'])
+
+      repo.git(['checkout', 'feat/pr'])
+      repo.git(['merge', '--no-edit', 'main'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["dsh:alpha","dsh:beta","dsh:pr"]}\n')
+      repo.git(['add', 'registry.json'])
+      repo.git(['commit', '-m', 'Rebuild registry.json after merging main'])
+      const afterSha = repo.git(['rev-parse', 'HEAD'])
+
+      const result = checkPureBaseSync({
+        gitDir: repo.gitDir,
+        beforeSha,
+        afterSha,
+        baseRef: 'refs/heads/main',
+      })
+      assert.equal(result.pure, false)
+      assert.equal(result.reason, 'non-merge-commit')
     } finally {
       repo.cleanup()
     }
@@ -408,32 +440,32 @@ describe('checkPureBaseSync', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev.js', 'export const dev = true\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main/index.js', 'export const main = true\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev work'])
+      repo.git(['commit', '-m', 'main work'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-commit', '--no-ff', 'dev'])
-      repo.write('ds-bot/index.js', 'export const host = 999 // sneaked!\n')
-      repo.git(['add', 'ds-bot/index.js'])
-      repo.git(['commit', '-m', 'Merge dev'])
+      repo.git(['merge', '--no-commit', '--no-ff', 'main'])
+      repo.write('plugins/evil.js', '// sneaked!\n')
+      repo.git(['add', 'plugins/evil.js'])
+      repo.git(['commit', '-m', 'Merge main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'non-base-changes')
-      assert.deepEqual(result.changedFiles, ['ds-bot/index.js'])
+      assert.deepEqual(result.changedFiles, ['plugins/evil.js'])
     } finally {
       repo.cleanup()
     }
@@ -443,25 +475,25 @@ describe('checkPureBaseSync', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/index.js', 'export const host = 2\n')
+      repo.write('manifests/alpha.json', '{"id":"dsh:alpha","name":"PR"}\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr edit'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/index.js', 'export const host = 3\n')
+      repo.git(['checkout', 'main'])
+      repo.write('manifests/alpha.json', '{"id":"dsh:alpha","name":"Main"}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev edit'])
+      repo.git(['commit', '-m', 'main edit'])
 
       repo.git(['checkout', 'feat/pr'])
-      const mergeAttempt = spawnSync('git', ['merge', '--no-edit', 'dev'], {
+      const mergeAttempt = spawnSync('git', ['merge', '--no-edit', 'main'], {
         cwd: repo.dir,
         encoding: 'utf8',
         env: repo.gitEnv,
       })
       assert.equal(mergeAttempt.status, 1)
-      repo.write('ds-bot/index.js', 'export const host = 23\n')
-      repo.git(['add', 'ds-bot/index.js'])
+      repo.write('manifests/alpha.json', '{"id":"dsh:alpha","name":"PR+Main"}\n')
+      repo.git(['add', 'manifests/alpha.json'])
       repo.git(['commit', '--no-edit'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
@@ -469,35 +501,35 @@ describe('checkPureBaseSync', () => {
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'source-merge-conflict')
-      assert.deepEqual(result.conflicts, ['ds-bot/index.js'])
+      assert.deepEqual(result.conflicts, ['manifests/alpha.json'])
     } finally {
       repo.cleanup()
     }
   })
 
-  it('rejects a standalone edit to ds-bot/client.js when base did not advance', () => {
+  it('rejects a standalone edit to registry.json when base did not advance', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.write('ds-bot/client.js', '// tampered without base merge\n')
-      repo.git(['add', 'ds-bot/client.js'])
-      repo.git(['commit', '-m', 'touch client.js'])
+      repo.write('registry.json', '{"schemaVersion":1,"plugins":["tampered"]}\n')
+      repo.git(['add', 'registry.json'])
+      repo.git(['commit', '-m', 'touch registry.json'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const result = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'non-merge-commit')
@@ -510,25 +542,25 @@ describe('checkPureBaseSync', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev.js', 'export const dev = true\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main/index.js', 'export const main = true\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev work'])
+      repo.git(['commit', '-m', 'main work'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['rebase', 'dev'])
+      repo.git(['rebase', 'main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       const rebaseRes = checkPureBaseSync({
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(rebaseRes.pure, false)
       assert.equal(rebaseRes.reason, 'before-not-ancestor')
@@ -546,28 +578,28 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('rejects merging an unrelated non-base branch alongside dev', () => {
+  it('rejects merging an unrelated non-base branch alongside main', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'side/unreviewed'])
-      repo.write('ds-bot/src/host/side.js', 'export const side = true\n')
+      repo.write('plugins/side.js', 'export const side = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'side work'])
 
-      repo.git(['checkout', 'dev'])
+      repo.git(['checkout', 'main'])
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev.js', 'export const dev = true\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main/index.js', 'export const main = true\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev work'])
+      repo.git(['commit', '-m', 'main work'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
       repo.git(['merge', '--no-edit', 'side/unreviewed'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
@@ -575,7 +607,7 @@ describe('checkPureBaseSync', () => {
         gitDir: repo.gitDir,
         beforeSha,
         afterSha,
-        baseRef: 'refs/heads/dev',
+        baseRef: 'refs/heads/main',
       })
       assert.equal(result.pure, false)
       assert.equal(result.reason, 'non-base-merge')
@@ -584,50 +616,50 @@ describe('checkPureBaseSync', () => {
     }
   })
 
-  it('rejects deleting or replacing ds-bot/client.js with a symlink or executable bit even when rebuild is expected', () => {
+  it('rejects deleting or replacing registry.json with a symlink or executable bit even when rebuild is expected', () => {
     const repo = makeRepo()
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/client/pr.js', 'export const pr = true\n')
+      repo.write('manifests/pr.json', '{"id":"dsh:pr"}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'pr client work'])
+      repo.git(['commit', '-m', 'pr adds manifest'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/client/dev.js', 'export const dev = true\n')
+      repo.git(['checkout', 'main'])
+      repo.write('manifests/main.json', '{"id":"dsh:main"}\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev client work'])
+      repo.git(['commit', '-m', 'main adds manifest'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
 
-      // Case 1: delete ds-bot/client.js
+      // Case 1: delete registry.json
       const mergeSha = repo.git(['rev-parse', 'HEAD'])
-      rmSync(join(repo.dir, 'ds-bot/client.js'))
+      rmSync(join(repo.dir, 'registry.json'))
       repo.git(['add', '-A'])
-      repo.git(['commit', '-m', 'delete client.js'])
+      repo.git(['commit', '-m', 'delete registry.json'])
       const deletedSha = repo.git(['rev-parse', 'HEAD'])
-      const r1 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: deletedSha, baseRef: 'refs/heads/dev' })
+      const r1 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: deletedSha, baseRef: 'refs/heads/main' })
       assert.equal(r1.pure, false)
       assert.equal(r1.reason, 'invalid-generated-blob')
 
       // Case 2: replace with symlink directly after merge (120000 via git plumbing so it works on all OSes)
       repo.git(['reset', '--hard', mergeSha])
       const targetBlob = repo.git(['hash-object', '-w', '--stdin'], 'index.js')
-      repo.git(['update-index', '--add', '--cacheinfo', `120000,${targetBlob},ds-bot/client.js`])
-      repo.git(['commit', '-m', 'symlink client.js'])
+      repo.git(['update-index', '--add', '--cacheinfo', `120000,${targetBlob},registry.json`])
+      repo.git(['commit', '-m', 'symlink registry.json'])
       const symlinkSha = repo.git(['rev-parse', 'HEAD'])
-      const r2 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: symlinkSha, baseRef: 'refs/heads/dev' })
+      const r2 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: symlinkSha, baseRef: 'refs/heads/main' })
       assert.equal(r2.pure, false)
       assert.equal(r2.reason, 'invalid-generated-blob')
 
       // Case 3: executable file mode directly after merge (100755 instead of 100644)
       repo.git(['reset', '--hard', mergeSha])
       const scriptBlob = repo.git(['hash-object', '-w', '--stdin'], '#!/bin/sh\n')
-      repo.git(['update-index', '--add', '--cacheinfo', `100755,${scriptBlob},ds-bot/client.js`])
-      repo.git(['commit', '-m', 'chmod client.js'])
+      repo.git(['update-index', '--add', '--cacheinfo', `100755,${scriptBlob},registry.json`])
+      repo.git(['commit', '-m', 'chmod registry.json'])
       const execSha = repo.git(['rev-parse', 'HEAD'])
-      const r3 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: execSha, baseRef: 'refs/heads/dev' })
+      const r3 = checkPureBaseSync({ gitDir: repo.gitDir, beforeSha, afterSha: execSha, baseRef: 'refs/heads/main' })
       assert.equal(r3.pure, false)
       assert.equal(r3.reason, 'invalid-generated-blob')
     } finally {
@@ -640,25 +672,25 @@ describe('checkPureBaseSync', () => {
     const bare = mkdtempSync(join(tmpdir(), 'dsb-pure-sync-bare-'))
     try {
       repo.git(['checkout', '-b', 'feat/pr'])
-      repo.write('ds-bot/src/host/pr.js', 'export const pr = true\n')
+      repo.write('plugins/pr/index.js', 'export const pr = true\n')
       repo.git(['add', '.'])
       repo.git(['commit', '-m', 'pr work'])
       const beforeSha = repo.git(['rev-parse', 'HEAD'])
 
-      repo.git(['checkout', 'dev'])
-      repo.write('ds-bot/src/host/dev.js', 'export const dev = true\n')
+      repo.git(['checkout', 'main'])
+      repo.write('plugins/main/index.js', 'export const main = true\n')
       repo.git(['add', '.'])
-      repo.git(['commit', '-m', 'dev work'])
+      repo.git(['commit', '-m', 'main work'])
 
       repo.git(['checkout', 'feat/pr'])
-      repo.git(['merge', '--no-edit', 'dev'])
+      repo.git(['merge', '--no-edit', 'main'])
       const afterSha = repo.git(['rev-parse', 'HEAD'])
 
       assert.equal(spawnSync('git', ['--git-dir', bare, 'init', '--bare'], { encoding: 'utf8', env: repo.gitEnv }).status, 0)
       assert.equal(
         spawnSync(
           'git',
-          ['--git-dir', bare, 'fetch', '--no-tags', repo.dir, 'refs/heads/dev:refs/heads/dev', 'refs/heads/feat/pr:refs/pull/42/head'],
+          ['--git-dir', bare, 'fetch', '--no-tags', repo.dir, 'refs/heads/main:refs/heads/main', 'refs/heads/feat/pr:refs/pull/42/head'],
           { encoding: 'utf8', env: repo.gitEnv },
         ).status,
         0,
@@ -673,7 +705,7 @@ describe('checkPureBaseSync', () => {
 
       const cli = spawnSync(
         process.execPath,
-        [SCRIPT_PATH, '--git-dir', bare, '--before', beforeSha, '--after', afterSha, '--base-ref', 'refs/heads/dev'],
+        [SCRIPT_PATH, '--git-dir', bare, '--before', beforeSha, '--after', afterSha, '--base-ref', 'refs/heads/main'],
         { encoding: 'utf8' },
       )
       assert.equal(cli.status, 0, cli.stderr)

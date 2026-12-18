@@ -19,25 +19,10 @@ const UNSAFE_REF_RE = /[\s\x00-\x1f\x7f~^:?*[\\]|\.\./
 const GIT_NULL_CONFIG = '/dev/null'
 
 const DEFAULT_GENERATED_SPECS = {
-  'ds-bot/client.js': [
-    /^ds-bot\/client\.js$/,
-    /^ds-bot\/src\/client\//,
-    /^ds-bot\/src\/shared\//,
-    /^ds-bot\/package\.json$/,
-    /^ds-bot\/package-lock\.json$/,
-    /^ds-bot\/scripts\/build-client\.mjs$/,
-    /^ds-bot\/scripts\/build-release-notes\.mjs$/,
-    /^link\//,
-    /^CHANGELOG\.md$/,
-  ],
-  'ds-bot/src/shared/release-notes-generated.js': [
-    /^ds-bot\/src\/shared\/release-notes-generated\.js$/,
-    /^ds-bot\/src\/shared\/release-notes\.json$/,
-    /^ds-bot\/src\/shared\/semver\.js$/,
-    /^ds-bot\/package\.json$/,
-    /^ds-bot\/scripts\/build-client\.mjs$/,
-    /^ds-bot\/scripts\/build-release-notes\.mjs$/,
-    /^CHANGELOG\.md$/,
+  'registry.json': [
+    /^registry\.json$/,
+    /^manifests\/[^/]+\.json$/,
+    /^scripts\/build-registry\.mjs$/,
   ],
 }
 
@@ -167,7 +152,7 @@ export function isStrictAncestor(gitDir, ancestorSha, descendantSha, gitConfigAr
  * @param {string} options.gitDir Path to a bare (or .git) repository containing baseRef and afterSha.
  * @param {string} options.beforeSha 40-hex commit SHA of the last trusted approved commit.
  * @param {string} options.afterSha 40-hex commit SHA of the live PR head.
- * @param {string} options.baseRef Git ref for the PR base branch (e.g. refs/heads/dev).
+ * @param {string} options.baseRef Git ref for the PR base branch (e.g. refs/heads/main).
  * @param {Record<string, RegExp[]>} [options.generatedSpecs] Map of allowed generated path -> input patterns.
  * @param {string[]} [options.gitConfigArgs] Extra `-c key=val` args passed to git (e.g. promisor auth headers).
  */
@@ -207,7 +192,7 @@ export function checkPureBaseSync({
     return { pure: false, reason: 'before-not-ancestor' }
   }
 
-  // Walk the first-parent commit chain from before -> after so successive dev syncs are
+  // Walk the first-parent commit chain from before -> after so successive main syncs are
   // verified in order against their actual merge bases (avoiding false conflicts on chained syncs).
   const chainRes = runGit(
     gitDir,
@@ -239,7 +224,7 @@ export function checkPureBaseSync({
 
     if (parents.length === 1) {
       // Allow a single generated-bundle rebuild commit immediately after a clean base merge
-      // (e.g. `scripts/merge-dev.sh` "Rebuild client.js after merging dev").
+      // (e.g. `npm run build` "Rebuild registry.json after merging main").
       if (!pendingRebuildBundles || pendingRebuildBundles.size === 0) {
         return { pure: false, reason: 'non-merge-commit' }
       }
