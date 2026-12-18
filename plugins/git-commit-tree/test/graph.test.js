@@ -47,6 +47,16 @@ test('buildGraph reads rows without a parents list as roots', () => {
   assert.equal(graph.laneCount, 1)
 })
 
+test('a parent that points back up the window is dropped, not followed', () => {
+  const graph = buildGraph([
+    { sha: 'c1', parents: ['c0'] },
+    { sha: 'c0', parents: [] },
+    { sha: 'c2', parents: ['c1'] },
+  ])
+  assert.deepEqual(graph.rows.map((row) => row.hash), ['c1', 'c0', 'c2'])
+  assert.equal(graph.edges.some((edge) => edge.fromHash === 'c2' && edge.toHash === 'c1'), false)
+})
+
 test('buildGraph accepts an empty log', () => {
   const graph = buildGraph([])
   assert.deepEqual(graph.rows, [])

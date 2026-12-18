@@ -149,6 +149,16 @@ const settle = async (pane) => {
   return pane.rerender()
 }
 
+// The same, for a pane that stays mounted while its props change, as the sidebar
+// does when the user moves to another Session.
+const settleWith = async (pane, props) => {
+  for (let round = 0; round < 3; round += 1) {
+    pane.rerenderWith(props)
+    await flush()
+  }
+  return pane.rerenderWith(props)
+}
+
 const REPO = {
   root: 'C:/work/repo',
   head: { sha: 'c1', short: 'c1', branch: 'main' },
@@ -186,6 +196,27 @@ const DETAIL = {
   ],
   stats: { files: 2, insertions: 3, deletions: 1 },
   branches: ['main'], tags: ['v1.0'],
+}
+
+// A second repository, for the Session that replaces the first one.
+const REPO_B = { ...REPO, root: 'C:/work/other', head: { sha: 'd1', short: 'd1', branch: 'trunk' } }
+
+const COMMITS_B = [
+  {
+    sha: 'd1', short: 'd1', parents: [], authorName: 'Cy', authorEmail: 'cy@example.com',
+    date: '2026-12-16T09:00:00+08:00', subject: 'chore: other repository',
+    refs: { head: true, branches: ['trunk'], remotes: [], tags: [] },
+  },
+]
+
+const DETAIL_B = { ...DETAIL, sha: 'd1', short: 'd1', parents: [], subject: 'chore: other repository', body: 'Another body.' }
+
+// The next page: its first row repeats a commit already on screen, and the rows after it
+// are older than anything loaded, so their parents lie outside the window.
+const EXTRA = {
+  sha: 'c2', short: 'c2', parents: ['c9'], authorName: 'Ann', authorEmail: 'ann@example.com',
+  date: '2026-12-16T09:00:00+08:00', subject: 'chore: older work',
+  refs: { head: false, branches: [], remotes: [], tags: [] },
 }
 
 let storage
@@ -244,13 +275,14 @@ function mount(props, answers = {}) {
   })
   const slot = registered.find(entry => entry.spec)
   assert.ok(slot, 'exactly one sidebar tab is registered')
-  const element = React.createElement(slot.component, props)
+  const element = next => React.createElement(slot.component, next ?? props)
   return {
     calls,
     spec: slot.spec,
     styles,
-    tree: React.render(element),
-    rerender: () => React.render(element),
+    tree: React.render(element()),
+    rerender: () => React.render(element()),
+    rerenderWith: next => React.render(element(next)),
     unmount: React.unmount,
   }
 }const answers = () => ({
@@ -381,4 +413,77 @@ test('the auto refresh interval runs only while the pane is visible and active',
   shown.unmount()
   assert.equal(timers.filter(timer => !timer.cleared).length, 0, 'unmounting clears the interval')
   storage.clear()
+})
+
+test('switching the Session drops the old repository, its list and its cached detail', async () => {
+  const pane = mount({ sessionId: 'a', visible: true, active: true }, {
+    'git-repo': payload => (payload.sessionId === 'a' ? REPO : REPO_B),
+    'git-log': payload => (payload.sessionId === 'a'
+      ? { root: REPO.root, ref: 'all', limit: payload.limit, offset: 0, hasMore: false, commits: COMMITS }
+      : { root: REPO_B.root, ref: 'all', limit: payload.limit, offset: 0, hasMore: false, commits: COMMITS_B }),
+    'git-commit': payload => (payload.sessionId === 'a' ? DETAIL : DETAIL_B),
+  })
+  let tree = await settle(pane)
+  findAll(tree, node => node.props?.role === 'option')[0].props.onClick({})
+  tree = await settle(pane)
+  assert.ok(textOf(tree).includes('A longer body.'), 'the first Session shows its own detail')
+
+  tree = await settleWith(pane, { sessionId: 'b', visible: true, active: true })
+
+  const logs = pane.calls.filter(entry => entry.endpoint === 'git-log')
+  assert.equal(logs.length, 2, 'one page per Session, and none for the old root under the new Session')
+  assert.equal(logs[1].payload.sessionId, 'b')
+  assert.equal(textOf(findAll(tree, byClass('gct-root-line'))[0]), REPO_B.root)
+  assert.ok(textOf(tree).includes('chore: other repository'))
+  assert.ok(!textOf(tree).includes('A longer body.'), "the other repository's detail is not shown")
+  assert.ok(textOf(tree).includes('选择一条提交查看详情'), 'nothing stays selected across the switch')
+  pane.unmount()
+})
+
+test('a page that repeats a sha already on screen is appended once', async () => {
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': REPO,
+    'git-log': payload => (payload.offset === 0
+      ? { root: REPO.root, ref: 'all', limit: payload.limit, offset: 0, hasMore: true, commits: COMMITS }
+      : { root: REPO.root, ref: 'all', limit: payload.limit, offset: payload.offset, hasMore: false, commits: [COMMITS[1], EXTRA] }),
+    'git-commit': DETAIL,
+  })
+  await settle(pane)
+  const more = findAll(pane.rerender(), node => typeof node.props?.onClick === 'function' && textOf(node).includes('加载更多'))[0]
+  assert.ok(more, 'the list offers another page')
+  more.props.onClick({})
+  const tree = await settle(pane)
+
+  const rows = findAll(tree, node => node.props?.role === 'option')
+  assert.equal(rows.length, 3, 'the repeated sha is not appended twice')
+  assert.equal(new Set(rows.map(row => row.props.id)).size, rows.length, 'every row keeps its own id')
+  assert.equal(findAll(tree, hasClass('gct-dot')).length, 3, 'one dot per commit')
+  pane.unmount()
+})
+
+test('a page that lands after the filters changed is dropped', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': REPO,
+    'git-log': (payload) => {
+      if (payload.offset > 0) {
+        return gate.then(() => ({
+          root: REPO.root, ref: payload.ref, limit: payload.limit, offset: payload.offset, hasMore: false, commits: [EXTRA],
+        }))
+      }
+      return { root: REPO.root, ref: payload.ref, limit: payload.limit, offset: 0, hasMore: true, commits: COMMITS }
+    },
+    'git-commit': DETAIL,
+  })
+  const settled = await settle(pane)
+  findAll(settled, node => typeof node.props?.onClick === 'function' && textOf(node).includes('加载更多'))[0].props.onClick({})
+  findAll(settled, byClass('gct-input'))[0].props.onChange({ target: { value: 'fix' } })
+  findAll(pane.rerender(), byClass('gct-filters'))[0].props.onSubmit({ preventDefault() {} })
+  release()
+  const tree = await settle(pane)
+
+  assert.equal(findAll(tree, node => node.props?.role === 'option').length, 2, 'the stale page did not join the new list')
+  assert.ok(!textOf(tree).includes('chore: older work'))
+  pane.unmount()
 })

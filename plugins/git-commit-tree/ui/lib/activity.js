@@ -2,8 +2,6 @@
 // chart that draws it. The chart is built from the host's rhpCharts kit when the
 // rhp Charts plugin is installed; the panel falls back to plain bars when it is not.
 
-const DAY_MS = 24 * 60 * 60 * 1000
-
 /**
  * One bucket per day for the last `days` days, oldest first, counted in the
  * reader's own time zone. Days with no commit stay in the list with value 0, so
@@ -16,11 +14,13 @@ export function bucketByDay(commits, options = {}) {
   const days = Math.max(1, Math.min(60, Math.trunc(options.days ?? 14)))
   const now = Number.isFinite(options.now) ? options.now : Date.now()
   const end = new Date(now)
-  const endDay = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate())
   const buckets = new Map()
   for (let index = days - 1; index >= 0; index -= 1) {
-    const at = new Date(endDay - index * DAY_MS)
-    buckets.set(dayKey(at), { day: dayKey(at), value: 0 })
+    // Local calendar arithmetic, one day at a time: a fixed millisecond step would
+    // land on the wrong day in a negative-offset zone and skip or repeat a day
+    // across a daylight-saving switch.
+    const key = dayKey(new Date(end.getFullYear(), end.getMonth(), end.getDate() - index))
+    buckets.set(key, { day: key, value: 0 })
   }
   for (const commit of commits ?? []) {
     const at = new Date(commit?.date ?? '')
@@ -58,6 +58,8 @@ export function activityDomain(points) {
  */
 export function createActivityChart(defineChart) {
   return defineChart(({ Chart, Label, Line, Plot, createComponent, createMemo, h, nice, slat }) => {
+    // The last value is a count, not an x position: it docks in the end slot the row
+    // reserves for it, and a getter keeps it in step with new data.
     const ActivityRow = slat({
       thickness: 34,
       room: { start: 'auto', end: 44 },
@@ -71,7 +73,7 @@ export function createActivityChart(defineChart) {
     }, (d) => h('div', { class: 'row' },
       createComponent(Label, { edge: 'start', class: 'name', get children() { return String(d.name ?? '') } }),
       createComponent(Line, { get points() { return d.points ?? [] }, color: 'series-1', class: 'line' }),
-      createComponent(Label, { at: d.last, class: 'value', get children() { return String(d.last ?? '') } }),
+      createComponent(Label, { edge: 'end', class: 'value', get children() { return String(d.last ?? '') } }),
     )())
 
     return function activityChart(props) {

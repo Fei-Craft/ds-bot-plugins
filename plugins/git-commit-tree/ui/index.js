@@ -21,8 +21,11 @@ export function apply(ctx) {
     throw new TypeError('ds-bot-plugin-git-commit-tree: the host did not provide the react service')
   }
   ctx.style(PANEL_CSS)
-  const charts = ctx.has?.('rhpCharts') ? ctx.get('rhpCharts') : null
-  const Panel = createPane(React, { call: createApi(), charts })
+  // The kit is read when the panel renders, not here: plugins load in package-name
+  // order and asynchronously, so rhpCharts can register after this apply() runs, and a
+  // hot reload or a disable has to let go of the old reference.
+  const getCharts = () => (ctx.has?.('rhpCharts') ? ctx.get('rhpCharts') : null)
+  const Panel = createPane(React, { call: createApi(), getCharts })
   const Icon = props => TabIcon(React.createElement, props)
   return ctx.slots.inject(SLOT, () => ctx.slots.register({
     name: SLOT,

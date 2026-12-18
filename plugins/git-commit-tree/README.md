@@ -23,7 +23,8 @@ by Microbiosis, Apache-2.0. See [NOTICE.md](NOTICE.md).
 ## Requirements
 
 - A DS Bot build that answers the read-only `git-repo`, `git-log` and
-  `git-commit` endpoints on its own `api/bot` route. Without them the panel
+  `git-commit` endpoints on its own `api/bot` route: any build newer than 0.4.13
+  that includes <https://github.com/Fei-Craft/DS-Bot/pull/4167>. Without them the panel
   shows the host's refusal and a retry button; it never falls back to another
   data source.
 - The session's working folder must be inside a Git repository. The host only

@@ -51,26 +51,29 @@ export function savePrefs(prefs, storage = globalThis.localStorage) {
   }
 }
 
-export function readDetail(cache, sha, now = Date.now()) {
-  const hit = cache.get(sha)
+export function readDetail(cache, key, now = Date.now()) {
+  const hit = cache.get(key)
   if (!hit) return null
   if (now - hit.at >= DETAIL_TTL_MS) {
-    cache.delete(sha)
+    cache.delete(key)
     return null
   }
   return hit.value
 }
 
-export function writeDetail(cache, sha, value, now = Date.now()) {
-  cache.set(sha, { at: now, value })
+export function writeDetail(cache, key, value, now = Date.now()) {
+  cache.set(key, { at: now, value })
   while (cache.size > DETAIL_CACHE_MAX) cache.delete(cache.keys().next().value)
 }
 
-export function createPane(React, { call, charts = null } = {}) {
+export function createPane(React, { call, getCharts = () => null } = {}) {
   const h = React.createElement
   const { useCallback, useEffect, useMemo, useRef, useState } = React
 
   return function GitCommitTreePane({ sessionId, visible, active }) {
+    // Resolved on every render, so a kit that registers later is picked up and one that
+    // goes away is dropped.
+    const charts = typeof getCharts === 'function' ? getCharts() : null
     const prefs = useRef(null)
     if (prefs.current === null) prefs.current = loadPrefs()
     const instance = useRef(null)
@@ -87,10 +90,12 @@ export function createPane(React, { call, charts = null } = {}) {
 
     const [repo, setRepo] = useState(null)
     const [root, setRoot] = useState('')
+    const [repoSession, setRepoSession] = useState('')
     const [repoError, setRepoError] = useState('')
     const [repoToken, setRepoToken] = useState(0)
 
     const [commits, setCommits] = useState([])
+    const [offset, setOffset] = useState(0)
     const [hasMore, setHasMore] = useState(false)
     const [loading, setLoading] = useState(true)
     const [loadingMore, setLoadingMore] = useState(false)
@@ -107,10 +112,39 @@ export function createPane(React, { call, charts = null } = {}) {
     const detailCache = useRef(new Map())
 
     const session = sessionId ?? null
+    const mounted = useRef(true)
+    // Bumped whenever the list is read again from the start, so a page or a refresh
+    // that is still in flight cannot write into the list that replaced it.
+    const epoch = useRef(0)
+    const previousSession = useRef(session)
+
+    useEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
 
     useEffect(() => {
       savePrefs({ ref: applied.ref, q: applied.q, author: applied.author, interval })
     }, [applied, interval])
+
+    // A new Session is another repository: everything the old one left behind goes at
+    // once, before the first request goes out.
+    useEffect(() => {
+      if (previousSession.current === session) return
+      previousSession.current = session
+      epoch.current += 1
+      setRepo(null)
+      setRepoSession('')
+      setRoot('')
+      setCommits([])
+      setOffset(0)
+      setHasMore(false)
+      setSelected('')
+      setDetail(null)
+      setDetailState('idle')
+      setLoading(true)
+      detailCache.current.clear()
+    }, [session])
 
     useEffect(() => {
       let alive = true
@@ -120,11 +154,13 @@ export function createPane(React, { call, charts = null } = {}) {
           if (!alive) return
           setRepo(answer ?? null)
           setRoot(answer?.root ?? '')
+          setRepoSession(session ?? '')
         })
         .catch((error) => {
           if (!alive) return
           setRepo(null)
           setRoot('')
+          setRepoSession('')
           setRepoError(messageOf(error))
         })
       return () => { alive = false }
@@ -141,26 +177,41 @@ export function createPane(React, { call, charts = null } = {}) {
     }), [call, session, applied])
 
     useEffect(() => {
-      if (!root) return undefined
+      epoch.current += 1
+      setLoadingMore(false)
+      setRefreshing(false)
+      // A root that belongs to another Session must not be read for this one.
+      if (!root || repoSession !== session) return undefined
       let alive = true
       setLoading(true)
       setListError('')
       fetchPage(0, PAGE_LIMIT)
         .then((answer) => {
           if (!alive) return
-          setCommits(answer?.commits ?? [])
+          const rows = answer?.commits ?? []
+          setCommits(rows)
+          setOffset(rows.length)
           setHasMore(answer?.hasMore === true)
           setLoading(false)
         })
         .catch((error) => {
           if (!alive) return
           setCommits([])
+          setOffset(0)
           setHasMore(false)
           setListError(messageOf(error))
           setLoading(false)
         })
       return () => { alive = false }
-    }, [root, fetchPage, listToken])
+    }, [root, repoSession, session, fetchPage, listToken])
+
+    // A commit is only the same commit inside its own repository, so the cache key
+    // carries the root: one Session's answer can never be shown for another's sha.
+    const detailKey = (sha) => `${root}:${sha}`
+
+    useEffect(() => {
+      detailCache.current.clear()
+    }, [root])
 
     useEffect(() => {
       if (!selected) {
@@ -168,7 +219,7 @@ export function createPane(React, { call, charts = null } = {}) {
         setDetailState('idle')
         return undefined
       }
-      const cached = readDetail(detailCache.current, selected)
+      const cached = readDetail(detailCache.current, detailKey(selected))
       if (cached) {
         setDetail(cached)
         setDetailState('ready')
@@ -180,7 +231,7 @@ export function createPane(React, { call, charts = null } = {}) {
       call('git-commit', { sessionId: session, path: null, sha: selected })
         .then((answer) => {
           if (!alive) return
-          writeDetail(detailCache.current, selected, answer)
+          writeDetail(detailCache.current, detailKey(selected), answer)
           setDetail(answer)
           setDetailState('ready')
         })
@@ -194,32 +245,49 @@ export function createPane(React, { call, charts = null } = {}) {
 
     const loadMore = useCallback(async () => {
       if (!root || loadingMore || !hasMore) return
+      const mine = epoch.current
+      const from = offset
       setLoadingMore(true)
       try {
-        const answer = await fetchPage(commits.length, PAGE_LIMIT)
-        setCommits(prev => [...prev, ...(answer?.commits ?? [])])
+        const answer = await fetchPage(from, PAGE_LIMIT)
+        if (!mounted.current || epoch.current !== mine) return
+        const rows = answer?.commits ?? []
+        // The repository keeps moving while the panel is open, so a new commit shifts
+        // the window and the page can repeat a sha that is already on screen. A repeated
+        // sha would duplicate a React key and a row id, and would break the lane layout.
+        setCommits((prev) => {
+          const seen = new Set(prev.map(commit => commit.sha))
+          return [...prev, ...rows.filter(row => !seen.has(row.sha))]
+        })
+        setOffset(from + rows.length)
         setHasMore(answer?.hasMore === true)
       } catch (error) {
-        setListError(messageOf(error))
+        if (mounted.current && epoch.current === mine) setListError(messageOf(error))
       } finally {
-        setLoadingMore(false)
+        if (mounted.current && epoch.current === mine) setLoadingMore(false)
       }
-    }, [root, loadingMore, hasMore, fetchPage, commits.length])
+    }, [root, loadingMore, hasMore, fetchPage, offset])
 
     const refresh = useCallback(async () => {
       if (!root || refreshing || loading || loadingMore) return
+      const mine = epoch.current
       setRefreshing(true)
       try {
         const repoAnswer = await call('git-repo', { sessionId: session, path: null })
+        if (!mounted.current || epoch.current !== mine) return
         setRepo(repoAnswer ?? null)
+        setRoot(repoAnswer?.root ?? '')
         const answer = await fetchPage(0, Math.min(MAX_LIMIT, Math.max(PAGE_LIMIT, commits.length)))
-        setCommits(answer?.commits ?? [])
+        if (!mounted.current || epoch.current !== mine) return
+        const rows = answer?.commits ?? []
+        setCommits(rows)
+        setOffset(rows.length)
         setHasMore(answer?.hasMore === true)
         setListError('')
       } catch (error) {
-        setListError(messageOf(error))
+        if (mounted.current && epoch.current === mine) setListError(messageOf(error))
       } finally {
-        setRefreshing(false)
+        if (mounted.current && epoch.current === mine) setRefreshing(false)
       }
     }, [root, refreshing, loading, loadingMore, call, session, fetchPage, commits.length])
 
@@ -309,7 +377,7 @@ export function createPane(React, { call, charts = null } = {}) {
       const status = repo.status ?? {}
       const entries = status.entries ?? []
       return h(React.Fragment, null,
-        h('p', { className: 'gct-root-line', title: repo.root ?? '' }, repo.root ?? ''),
+        h('p', { className: 'gct-root-line', title: repo.root ?? '' }, h('bdi', null, repo.root ?? '')),
         h('div', { className: 'gct-stats' },
           stat('提交总数', counts.commits),
           stat('分支', counts.branches),
