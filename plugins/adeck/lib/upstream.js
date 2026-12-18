@@ -1,7 +1,7 @@
 // Upstream Artideck fetch, cache and activation runner.
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -10,6 +10,10 @@ export const REPO = 'https://github.com/Innei/artideck.git'
 const TAG_RE = /^refs\/tags\/v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const DEFAULT_TIMEOUT_MS = 120_000
+// A fetch cannot outlive its own git timeout, so a `tmp-*` directory older
+// than this belongs to a fetch that died; anything newer may still be in use
+// by another runner or another process sharing this cache directory.
+const LEFTOVER_TMP_MAX_AGE_MS = DEFAULT_TIMEOUT_MS * 2
 const DEFAULT_CHECK_HOURS = 24
 const GIT_CONFIG_RE = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/
 
@@ -239,6 +243,13 @@ export function createUpstream(options = {}) {
       if (!staged.ok) throw new Error(staged.reason)
       const dir = versionDir(version)
       await mkdir(versionsDir, { recursive: true })
+      // Another runner, or another process on the same cache, may have finished
+      // this version while we were cloning: never replace a good cache entry.
+      const raced = await cachedVersion(version)
+      if (raced.ok) {
+        await removeTree(tmp).catch(() => {})
+        return raced
+      }
       await removeTree(dir)
       await rename(tmp, dir)
       // The staged check imported the module under the temp path, and upstream
@@ -261,18 +272,30 @@ export function createUpstream(options = {}) {
     return cachedVersion(version)
   }
 
-  /** Remove leftover `tmp-*` directories from fetches that crashed mid-clone. */
-  async function removeLeftoverTmp() {
+  /**
+   * Remove leftover `tmp-*` directories from fetches that crashed mid-clone.
+   * Only directories older than `maxAgeMs` are removed: a fresh one belongs to
+   * a fetch that is still running, possibly in another runner or another
+   * process sharing this cache directory.
+   */
+  async function removeLeftoverTmp(maxAgeMs = LEFTOVER_TMP_MAX_AGE_MS) {
     let entries
     try {
       entries = await readdir(cacheDir, { withFileTypes: true })
     } catch {
       return
     }
+    const cutoff = Date.now() - maxAgeMs
     for (const entry of entries) {
-      if (entry.isDirectory() && entry.name.startsWith('tmp-')) {
-        await removeTree(join(cacheDir, entry.name)).catch(() => {})
+      if (!entry.isDirectory() || !entry.name.startsWith('tmp-')) continue
+      const dir = join(cacheDir, entry.name)
+      try {
+        const { mtimeMs } = await stat(dir)
+        if (mtimeMs > cutoff) continue
+      } catch {
+        continue
       }
+      await removeTree(dir).catch(() => {})
     }
   }
 
@@ -333,6 +356,10 @@ export function createRunner({
   let inFlight = null
   let current = initialPolicy ?? { allow: () => true }
   const policy = { allow: agent => current.allow(agent) }
+  // `stop()` aborts every git child process this runner still has in flight,
+  // so a runner that is replaced mid-fetch stops touching the cache.
+  const controller = new AbortController()
+  const signal = controller.signal
 
   async function recordState(patch) {
     try {
@@ -368,27 +395,30 @@ export function createRunner({
     if (inFlight) return inFlight
     inFlight = (async () => {
       try {
-        const latest = await latestVersion(upstream.run)
+        const latest = await latestVersion(upstream.run, { signal })
         if (disposed) return
         const state = await upstream.readState()
+        if (disposed) return
         if (latest === liveVersion || latest === state.current) {
           await recordState({ lastCheck: Date.now(), current: liveVersion ?? state.current ?? latest })
           return
         }
         log('info', `Artideck ${latest} available (current ${liveVersion ?? 'none'})`)
-        const ensured = await upstream.ensureVersion(latest)
+        const ensured = await upstream.ensureVersion(latest, { signal })
+        if (disposed) return
         if (!ensured.ok) {
           log('warn', `Artideck ${latest} failed to fetch: ${ensured.reason}`)
           await recordState({ lastCheck: Date.now(), lastFailure: ensured.reason })
           return
         }
-        if (disposed) return
         const previousVersion = liveVersion
         swap(latest, ensured.module)
         await recordState({ current: latest, lastCheck: Date.now(), lastFailure: undefined, previousVersion })
         await upstream.prune([latest, previousVersion].filter(Boolean))
         log('info', `Artideck ${latest} activated (${ensured.skills} skills)`)
       } catch (error) {
+        // An aborted fetch is the expected outcome of `stop()`, not a failure.
+        if (disposed) return
         log('warn', `Artideck update check failed: ${error.message}`)
         await recordState({ lastCheck: Date.now(), lastFailure: error.message })
       } finally {
@@ -399,10 +429,11 @@ export function createRunner({
   }
 
   async function start() {
-    if (live) return
+    if (live || disposed) return
     await upstream.removeLeftoverTmp()
+    if (disposed) return
     if (pinned) {
-      const ensured = await upstream.ensureVersion(version)
+      const ensured = await upstream.ensureVersion(version, { signal })
       if (disposed) return
       if (!ensured.ok) {
         log('warn', `Artideck ${version} unavailable: ${ensured.reason}`)
@@ -415,6 +446,7 @@ export function createRunner({
       return
     }
     const state = await upstream.readState()
+    if (disposed) return
     if (typeof state.current === 'string') {
       const cached = await upstream.activateCached(state.current)
       if (disposed) return
@@ -437,18 +469,21 @@ export function createRunner({
     inFlight = (async () => {
       try {
         log('info', 'fetching the latest Artideck release...')
-        const latest = await latestVersion(upstream.run)
-        const ensured = await upstream.ensureVersion(latest)
+        const latest = await latestVersion(upstream.run, { signal })
+        if (disposed) return
+        const ensured = await upstream.ensureVersion(latest, { signal })
+        if (disposed) return
         if (!ensured.ok) {
           log('warn', `Artideck ${latest} failed to fetch: ${ensured.reason}`)
           await recordState({ lastFailure: ensured.reason })
           return
         }
-        if (disposed) return
         swap(latest, ensured.module)
         await recordState({ current: latest, lastCheck: Date.now(), lastFailure: undefined })
         log('info', `Artideck ${latest} activated (${ensured.skills} skills)`)
       } catch (error) {
+        // An aborted fetch is the expected outcome of `stop()`, not a failure.
+        if (disposed) return
         log('warn', `Artideck fetch failed: ${error.message}`)
         await recordState({ lastFailure: error.message })
       } finally {
@@ -465,6 +500,7 @@ export function createRunner({
     stop() {
       disposed = true
       disarmTimer()
+      controller.abort()
       const previous = live
       live = null
       liveVersion = null

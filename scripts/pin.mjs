@@ -56,6 +56,15 @@ for (const name of readdirSync(MANIFESTS_DIR).filter(n => n.endsWith('.json')).s
     failed = true
     continue
   }
+  // The object alone proves nothing: a commit rewritten by a rebase or an
+  // amend stays in the object database until it is garbage collected, and a
+  // path diff against it is empty. Only an ancestor of HEAD is on this branch.
+  const ancestor = git(['merge-base', '--is-ancestor', sha, 'HEAD'])
+  if (!ancestor.ok) {
+    console.error(`${name}: pinned commit ${sha} is not an ancestor of HEAD; run \`npm run pin\` to update`)
+    failed = true
+    continue
+  }
   const diff = git(['diff', '--quiet', sha, 'HEAD', '--', path])
   if (!diff.ok) {
     console.error(`${name}: ${path} changed since ${sha}; run \`npm run pin\` to update the pin`)

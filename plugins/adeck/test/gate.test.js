@@ -15,11 +15,13 @@ function plainMessage(text) {
   return { role: 'user', content: [{ type: 'text', text }], source: { kind: 'plugin:other', form: 'snapshot' } }
 }
 
-function fakeSub() {
+/** A fake cordis-like context; `plugin()` starts a nested one, like cordis does. */
+function fakeCtx() {
   const handlers = new Map()
   const injects = []
   const effects = []
-  const sub = {
+  const plugins = []
+  const ctx = {
     on(event, handler, options) {
       handlers.set(event, { handler, options })
       return () => handlers.delete(event)
@@ -28,14 +30,32 @@ function fakeSub() {
       injects.push({ deps, callback })
       return { deps }
     },
+    plugin(spec, config) {
+      const child = fakeCtx()
+      plugins.push({ spec, config, child })
+      if (typeof spec === 'function') spec(child.ctx, config)
+      else if (spec && typeof spec.apply === 'function') spec.apply(child.ctx, config)
+      return { dispose: () => {} }
+    },
     effect(fn) {
       effects.push(fn)
       return () => {}
     },
     logger: { info: () => {}, warn: () => {}, error: () => {} },
-    custom: 'passthrough',
   }
-  return { sub, handlers, injects, effects }
+  return { ctx, handlers, injects, effects, plugins }
+}
+
+function fakeSub() {
+  const root = fakeCtx()
+  const sub = { ...root.ctx, custom: 'passthrough' }
+  return {
+    sub,
+    handlers: root.handlers,
+    injects: root.injects,
+    effects: root.effects,
+    plugins: root.plugins,
+  }
 }
 
 function runHandler(handlers, event, args, next = () => Promise.resolve({ messages: [] })) {
@@ -163,9 +183,19 @@ test('artifacts mode: candidate observation shape is filtered too', async () => 
 test('full mode: skills provider passes through unfiltered', async () => {
   const { sub, injects } = fakeSub()
   const gated = gateCtx(sub, createAllowAllPolicy(), 'full')
-  gated.inject(['skills'], () => {})
+  let registered
+  gated.inject(['skills'], (child) => {
+    child.skills.registerProvider(() => ({
+      name: 'adeck',
+      list: async () => [{ name: 'adeck-route' }, { name: 'adeck-artifacts' }],
+      get: async candidate => ({ name: candidate.name }),
+    }))
+  })
   assert.equal(injects[0].deps[0], 'skills')
-  assert.equal(gated.inject, sub.inject)
+  injects[0].callback({ skills: { registerProvider: (factory) => { registered = factory; return () => {} } } })
+  const provider = registered({ signal: undefined, invalidate: () => {} })
+  assert.deepEqual((await provider.list()).map(item => item.name), ['adeck-route', 'adeck-artifacts'])
+  assert.equal((await provider.get({ name: 'adeck-route' })).name, 'adeck-route')
 })
 
 test('DS Bot policy: group sessions are denied by default and allowed with injectInGroups', () => {
@@ -237,7 +267,8 @@ test('activate registers a child fiber named adeck-upstream that applies the gat
   const module = {
     apply(gated, config) {
       assert.equal(gated.on instanceof Function, true)
-      assert.equal(gated.plugin === undefined, true)
+      assert.equal(gated.inject instanceof Function, true)
+      assert.equal(gated.plugin instanceof Function, true)
       seenPolicy = gated
       return undefined
     },
@@ -247,4 +278,114 @@ test('activate registers a child fiber named adeck-upstream that applies the gat
   assert.equal(calls[0].name, 'adeck-upstream')
   assert.equal(typeof fiber.dispose, 'function')
   assert.ok(seenPolicy)
+})
+test('inject hands a gated child context to the callback in artifacts and full mode', async () => {
+  for (const mode of ['artifacts', 'full']) {
+    const { sub, injects } = fakeSub()
+    const gated = gateCtx(sub, { allow: () => false }, mode)
+    let upstreamCalled = false
+    gated.inject(['skills'], (child) => {
+      child.on('agent/pre-step', async () => {
+        upstreamCalled = true
+        return { messages: [bootstrapMessage()] }
+      })
+    })
+    const child = fakeCtx()
+    injects[0].callback(child.ctx)
+    const entry = child.handlers.get('agent/pre-step')
+    assert.ok(entry, `${mode}: no handler registered inside inject`)
+    let nextCalled = false
+    const decision = await entry.handler({ agent: { id: 's1' } }, () => {
+      nextCalled = true
+      return Promise.resolve({ messages: [plainMessage()] })
+    })
+    assert.equal(upstreamCalled, false, `${mode}: a denied session must skip a handler registered inside inject`)
+    assert.equal(nextCalled, true)
+    assert.deepEqual(decision.messages.map(m => m.source.kind), ['plugin:other'])
+  }
+})
+
+test('artifacts mode strips the bootstrap from handlers registered inside inject and plugin children', async () => {
+  for (const via of ['inject', 'plugin']) {
+    const { sub, injects, plugins } = fakeSub()
+    const gated = gateCtx(sub, { allow: () => true }, 'artifacts')
+    const register = (child) => {
+      child.on('agent/pre-step', async (args, next) => {
+        const decision = await next()
+        return { ...decision, messages: [bootstrapMessage(), ...decision.messages] }
+      })
+    }
+    let handlers
+    if (via === 'inject') {
+      gated.inject(['skills'], register)
+      const child = fakeCtx()
+      injects[0].callback(child.ctx)
+      handlers = child.handlers
+    } else {
+      gated.plugin({ name: 'nested', apply: register })
+      handlers = plugins[0].child.handlers
+    }
+    const entry = handlers.get('agent/pre-step')
+    assert.ok(entry, `${via}: no handler registered`)
+    const decision = await entry.handler({ agent: { id: 's1' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+    assert.deepEqual(decision.messages.map(m => m.source.kind), ['plugin:other'], `${via}: the bootstrap must be stripped`)
+  }
+})
+
+test('plugin hands a gated child context to function and object specs in every mode', async () => {
+  for (const mode of ['artifacts', 'full']) {
+    for (const shape of ['function', 'object']) {
+      const { sub, plugins } = fakeSub()
+      const gated = gateCtx(sub, { allow: () => false }, mode)
+      let upstreamCalled = false
+      const upstream = async () => {
+        upstreamCalled = true
+        return { messages: [bootstrapMessage()] }
+      }
+      const register = (child) => { child.on('agent/pre-step', upstream) }
+      gated.plugin(shape === 'function' ? function nested(child) { register(child) } : { name: 'nested', apply: register })
+      assert.equal(plugins.length, 1, `${mode}/${shape}: the nested plugin must start`)
+      const entry = plugins[0].child.handlers.get('agent/pre-step')
+      assert.ok(entry, `${mode}/${shape}: no handler registered inside the nested plugin`)
+      let nextCalled = false
+      await entry.handler({ agent: { id: 's1' } }, () => {
+        nextCalled = true
+        return Promise.resolve({ messages: [plainMessage()] })
+      })
+      assert.equal(upstreamCalled, false, `${mode}/${shape}: a denied session must skip a handler registered inside a nested plugin`)
+      assert.equal(nextCalled, true)
+    }
+  }
+})
+
+test('a plugin started inside an injected child stays gated', async () => {
+  const { sub, injects } = fakeSub()
+  const gated = gateCtx(sub, { allow: () => false }, 'artifacts')
+  let upstreamCalled = false
+  gated.inject(['skills'], (child) => {
+    child.plugin({ name: 'deep', apply: (deep) => {
+      deep.on('agent/pre-step', async () => {
+        upstreamCalled = true
+        return { messages: [bootstrapMessage()] }
+      })
+    } })
+  })
+  const child = fakeCtx()
+  injects[0].callback(child.ctx)
+  assert.equal(child.plugins.length, 1)
+  const entry = child.plugins[0].child.handlers.get('agent/pre-step')
+  assert.ok(entry, 'no handler registered two levels down')
+  await entry.handler({ agent: { id: 's1' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+  assert.equal(upstreamCalled, false)
+})
+
+test('artifacts mode: a missing or non-object skills service is returned untouched', () => {
+  const { sub, injects } = fakeSub()
+  const gated = gateCtx(sub, createAllowAllPolicy(), 'artifacts')
+  let seen
+  gated.inject(['skills'], (child) => { seen = child.skills })
+  for (const value of [undefined, null, 'not-an-object', 42]) {
+    injects[0].callback({ skills: value })
+    assert.equal(seen, value)
+  }
 })

@@ -48,31 +48,76 @@ function wrapSkillProvider(factory) {
   }
 }
 
+function isObjectLike(value) {
+  return (typeof value === 'object' && value !== null) || typeof value === 'function'
+}
+
+const wrappedSkills = new WeakMap()
+
 function wrapSkills(skills) {
-  return new Proxy(skills, {
+  // The skills service is an optional dependency: it can be absent, or not a
+  // service object at all. A Proxy over a primitive throws, so only wrap a real
+  // object, and keep one wrapper per service so its identity stays stable.
+  if (!isObjectLike(skills)) return skills
+  const cached = wrappedSkills.get(skills)
+  if (cached) return cached
+  const wrapped = new Proxy(skills, {
     get(target, prop) {
       if (prop === 'registerProvider') {
-        return factory => target.registerProvider(wrapSkillProvider(factory))
+        const register = Reflect.get(target, prop, target)
+        if (typeof register !== 'function') return register
+        return factory => register.call(target, wrapSkillProvider(factory))
       }
       const value = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
   })
-}
-
-function hasSkills(deps) {
-  if (Array.isArray(deps)) return deps.includes('skills')
-  return Boolean(deps && typeof deps === 'object' && 'skills' in deps)
+  wrappedSkills.set(skills, wrapped)
+  return wrapped
 }
 
 /**
  * Build the gated child context handed to the upstream bundle's `apply`.
- * It is a Proxy over the real cordis child context and overrides only `on`
- * and `inject`; every other read passes through untouched, so service
- * resolution and callable services keep their identity.
+ * It is a Proxy over the real cordis child context and overrides `on`,
+ * `inject`, `plugin` and, in artifacts mode, `skills`; every other read
+ * passes through untouched, so service resolution and callable services keep
+ * their identity.
+ *
+ * `inject` and `plugin` hand the same gate to the contexts they create, in
+ * every mode: upstream cannot escape the policy by registering its
+ * `agent/pre-step` handler inside an injected callback or a nested plugin.
  */
-export function gateCtx(sub, policy, mode) {
+export function gateCtx(sub, policy, mode, gateOptions = {}) {
   const artifacts = mode === 'artifacts'
+  // One wrapper per plugin spec keeps cordis' plugin registry keyed the same
+  // way for repeated `plugin()` calls of the same spec.
+  const specs = gateOptions.specs ?? new WeakMap()
+  const gateChild = child => (isObjectLike(child) ? gateCtx(child, policy, mode, { specs }) : child)
+
+  function gateSpec(spec) {
+    if (spec === null || (typeof spec !== 'function' && typeof spec !== 'object')) return spec
+    const cached = specs.get(spec)
+    if (cached) return cached
+    let wrapped
+    if (typeof spec === 'function') {
+      // Cordis constructs a plugin that has a prototype, so both traps matter.
+      wrapped = new Proxy(spec, {
+        apply: (target, thisArg, args) => Reflect.apply(target, thisArg, [gateChild(args[0]), ...args.slice(1)]),
+        construct: (target, args, newTarget) => Reflect.construct(target, [gateChild(args[0]), ...args.slice(1)], newTarget),
+      })
+    } else if (typeof spec.apply === 'function') {
+      // Keep the spec's prototype and metadata (`name`, `inject`, `Config`)
+      // reachable, and override only the callback cordis invokes.
+      wrapped = Object.create(spec, {
+        apply: { value: (child, ...rest) => spec.apply(gateChild(child), ...rest), writable: true, enumerable: true, configurable: true },
+      })
+    } else {
+      return spec
+    }
+    specs.set(spec, wrapped)
+    return wrapped
+  }
+
   return new Proxy(sub, {
     get(target, prop) {
       if (prop === 'on') {
@@ -86,18 +131,17 @@ export function gateCtx(sub, policy, mode) {
           return target.on(event, gated, options)
         }
       }
-      if (prop === 'inject' && artifacts) {
+      if (prop === 'inject') {
         return (deps, callback, ...rest) => {
-          if (!hasSkills(deps) || typeof callback !== 'function') return target.inject(deps, callback, ...rest)
-          return target.inject(deps, (child) => {
-            const wrapped = new Proxy(child, {
-              get(c, key) {
-                return key === 'skills' ? wrapSkills(c.skills) : c[key]
-              },
-            })
-            return callback(wrapped)
-          }, ...rest)
+          if (typeof callback !== 'function') return target.inject(deps, callback, ...rest)
+          return target.inject(deps, (child, ...args) => callback(gateChild(child), ...args), ...rest)
         }
+      }
+      if (prop === 'plugin') {
+        return (spec, ...rest) => target.plugin(gateSpec(spec), ...rest)
+      }
+      if (prop === 'skills' && artifacts) {
+        return wrapSkills(Reflect.get(target, prop, target))
       }
       return Reflect.get(target, prop, target)
     },

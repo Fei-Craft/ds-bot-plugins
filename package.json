@@ -9,6 +9,6 @@
     "build": "node scripts/build-registry.mjs",
     "pin": "node scripts/pin.mjs --write",
     "validate": "node scripts/build-registry.mjs --check && node scripts/pin.mjs",
-    "test": "node --test plugins/"
+    "test": "node --test plugins/ scripts/"
   }
 }

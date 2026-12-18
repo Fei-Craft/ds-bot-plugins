@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -236,7 +236,7 @@ test('ensureVersion returns a module whose default skills root is the final dire
   }
 })
 
-test('ensureVersion and start remove leftover tmp-* directories but keep unrelated entries', async () => {
+test('ensureVersion and start remove stale tmp-* directories but keep fresh ones and unrelated entries', async () => {
   const root = await makeTemp('adeck-ensure-tmp-')
   try {
     const fixturesRoot = join(root, 'fixtures')
@@ -247,11 +247,49 @@ test('ensureVersion and start remove leftover tmp-* directories but keep unrelat
     await writeFile(join(cacheDir, 'tmp-crashed', 'junk.txt'), 'x')
     await writeFile(join(cacheDir, 'tmp-file'), 'file, not a directory')
     await mkdir(join(cacheDir, 'other'), { recursive: true })
+    // A fetch that is still running, in another runner or another process.
+    await mkdir(join(cacheDir, 'tmp-active'), { recursive: true })
+    const stale = new Date(Date.now() - 10 * 60 * 1000)
+    await utimes(join(cacheDir, 'tmp-crashed'), stale, stale)
     const upstream = createUpstream({ cacheDir, run: fixtureFetcher(fixtures) })
     await upstream.ensureVersion('1.160.0')
     const { readdirSync } = await import('node:fs')
     const left = readdirSync(cacheDir).sort()
-    assert.deepEqual(left, ['other', 'tmp-file', 'versions'])
+    assert.deepEqual(left, ['other', 'tmp-active', 'tmp-file', 'versions'])
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion keeps a version another runner cached while it was cloning', async () => {
+  const root = await makeTemp('adeck-ensure-race-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0' })
+    const source = join(fixturesRoot, '1.160.0')
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher({ '1.160.0': source })
+    const upstream = createUpstream({ cacheDir, run: fetch })
+    const racing = createUpstream({
+      cacheDir,
+      run: async (command, args, options) => {
+        if (command === 'git' && args[0] === 'clone') {
+          // Another runner finishes the same version while this clone runs.
+          const dir = upstream.versionDir('1.160.0')
+          await cp(source, dir, { recursive: true })
+          await writeFile(join(dir, '.ok'), '1.160.0\n')
+          await writeFile(join(dir, 'from-the-other-runner.txt'), 'keep me')
+        }
+        return fetch(command, args, options)
+      },
+    })
+    const result = await racing.ensureVersion('1.160.0')
+    assert.equal(result.ok, true)
+    assert.equal(result.dir, upstream.versionDir('1.160.0'))
+    const kept = await readFile(join(upstream.versionDir('1.160.0'), 'from-the-other-runner.txt'), 'utf8')
+    assert.equal(kept, 'keep me')
+    const { readdirSync } = await import('node:fs')
+    assert.deepEqual(readdirSync(cacheDir).filter(name => name.startsWith('tmp-')), [])
   } finally {
     await cleanTemp(root)
   }
@@ -410,6 +448,68 @@ test('runner: a newer version that passes swaps live and disposes the old fiber'
     assert.equal(state.current, '1.161.0')
     assert.equal(state.previousVersion, '1.160.0')
     await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+function abortingRun(fetch, match) {
+  let reach
+  const reached = new Promise(resolve => { reach = resolve })
+  let signal
+  const run = async (command, args, options) => {
+    if (match(command, args)) {
+      signal = options.signal
+      reach()
+      // Stand in for a git child process that only ends when it is aborted.
+      await new Promise((resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    }
+    return fetch(command, args, options)
+  }
+  return { run, reached, signal: () => signal }
+}
+
+test('runner: stop aborts an in-flight ls-remote and never activates or records state', async () => {
+  const root = await makeTemp('adeck-runner-abort-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const fetch = fixtureFetcher(fixtures)
+    const { run, reached, signal } = abortingRun(fetch, (command, args) => command === 'git' && args[0] === 'ls-remote')
+    const { runner, activations, getState } = runnerHarness({ cacheDir: join(root, 'cache'), run })
+    const starting = runner.start()
+    await reached
+    await runner.stop()
+    await starting
+    assert.equal(signal()?.aborted, true, 'stop() must abort the git child process')
+    assert.equal(activations.length, 0)
+    assert.deepEqual(await runner.upstream.readState(), {})
+    assert.deepEqual(getState(), {})
+    assert.equal(runner.isLive, false)
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner: stop during a pinned fetch does not activate or record state', async () => {
+  const root = await makeTemp('adeck-runner-pinned-abort-')
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const fetch = fixtureFetcher(fixtures)
+    const { run, reached, signal } = abortingRun(fetch, (command, args) => command === 'git' && args[0] === 'clone')
+    const { runner, activations, getState } = runnerHarness({
+      version: '1.160.0',
+      cacheDir: join(root, 'cache'),
+      run,
+    })
+    const starting = runner.start()
+    await reached
+    await runner.stop()
+    await starting
+    assert.equal(signal()?.aborted, true)
+    assert.equal(activations.length, 0)
+    assert.deepEqual(await runner.upstream.readState(), {})
+    assert.deepEqual(getState(), {})
   } finally {
     await cleanTemp(root)
   }
