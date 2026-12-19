@@ -1,16 +1,21 @@
 import { h, useCallback, useMemo, useState } from './runtime.js'
 import { HexagramFigure } from './hexagram-figure.js'
 import { DISCLAIMER, factRows, formatMoment, summaryTail } from './format.js'
-import { findReading, removeReading, saveReading } from './store.js'
+import { MAX_NOTE, findReading, removeReading, saveReading } from './store.js'
 
 export function ReadingView({ reading, onSaved }) {
   const [note, setNote] = useState('')
   const [status, setStatus] = useState(null)
-  const saved = useMemo(() => findReading(reading.id) !== null, [reading.id])
+  // Saving or removing changes what the store holds for this id, so the lookup cannot
+  // depend on `reading.id` alone: without `savedVersion` the button would keep showing
+  // the state from the first render.
+  const [savedVersion, setSavedVersion] = useState(0)
+  const saved = useMemo(() => findReading(reading.id) !== null, [reading.id, savedVersion])
   const verdict = reading.verdict
 
   const save = useCallback(() => {
     const result = saveReading(reading, note)
+    setSavedVersion((value) => value + 1)
     if (result.ok) {
       setStatus({ text: '已存入卦历。', bad: false })
       onSaved?.()
@@ -20,7 +25,9 @@ export function ReadingView({ reading, onSaved }) {
   }, [reading, note, onSaved])
 
   const drop = useCallback(() => {
-    if (!removeReading(reading.id)) {
+    const removed = removeReading(reading.id)
+    setSavedVersion((value) => value + 1)
+    if (!removed) {
       setStatus({ text: '这一卦已经不在卦历里了。', bad: true })
       return
     }
@@ -92,7 +99,7 @@ export function ReadingView({ reading, onSaved }) {
       h('input', {
         className: 'dvg-input',
         type: 'text',
-        maxLength: 2000,
+        maxLength: MAX_NOTE,
         placeholder: '补一句批注（可留空）',
         'aria-label': '批注',
         value: note,
