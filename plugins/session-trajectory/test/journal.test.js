@@ -152,19 +152,33 @@ test('stepMetrics bills one row per attempt, as the host folds usage', () => {
   const retry = seq => ({ seq, time: seq, type: 'llm/retry-started', data: { turn: 1, step: 1 } })
 
   const replaced = stepMetrics([start, attempt(1, { inputTokens: 10, outputTokens: 5 }), message(2, { inputTokens: 20, outputTokens: 7 })], range)
-  assert.deepEqual(replaced.usage, { inputTokens: 20, outputTokens: 7 }, 'a later sample of the same attempt replaces the earlier one')
+  assert.deepEqual(replaced.usage, { inputTokens: 20, outputTokens: 7, totalTokens: 27 }, 'a later sample of the same attempt replaces the earlier one')
   assert.equal(replaced.attempts, 1)
 
   const retried = stepMetrics([start, retry(1), attempt(2, { inputTokens: 10, outputTokens: 5 }), retry(3), message(4, { inputTokens: 20, outputTokens: 7 })], range)
-  assert.deepEqual(retried.usage, { inputTokens: 30, outputTokens: 12 }, 'a retry begins a new billed attempt')
+  assert.deepEqual(retried.usage, { inputTokens: 30, outputTokens: 12, totalTokens: 42 }, 'a retry begins a new billed attempt')
 
   const fromStream = stepMetrics([start, message(1, undefined, { inputTokens: 3, outputTokens: 4 })], range)
-  assert.deepEqual(fromStream.usage, { inputTokens: 3, outputTokens: 4 }, 'a message without usage falls back to its stream')
+  assert.deepEqual(fromStream.usage, { inputTokens: 3, outputTokens: 4, totalTokens: 7 }, 'a message without usage falls back to its stream')
 
   const none = stepMetrics([start, { seq: 1, time: 2, type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [] } }], range)
   assert.equal(none.usage, null)
   assert.equal(usageChunk([]), undefined)
   assert.equal(usageChunk([{ type: 'chunk', chunk: { type: 'finish' } }]), undefined)
+})
+
+test('stepMetrics totals every attempt when only some report totalTokens', () => {
+  const range = { key: '1:1', turn: 1, step: 1, startSeq: 0, endSeq: null }
+  const events = [
+    { seq: 0, time: 1, type: 'step/start', data: { turn: 1, step: 1 } },
+    { seq: 1, time: 2, type: 'llm/retry-started', data: { turn: 1, step: 1 } },
+    { seq: 2, time: 3, type: 'assistant/attempt', data: { turn: 1, step: 1, stream: [{ type: 'chunk', time: 3, chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 130 } } }] } },
+    { seq: 3, time: 4, type: 'llm/retry-started', data: { turn: 1, step: 1 } },
+    { seq: 4, time: 5, type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'x' }] }, stream: [], usage: { inputTokens: 50, outputTokens: 5 } } },
+  ]
+  const metrics = stepMetrics(events, range)
+  assert.deepEqual(metrics.usage, { inputTokens: 150, outputTokens: 25, totalTokens: 185 })
+  assert.equal(usageTotal(metrics.usage), 185, 'the attempt without totalTokens still counts: 130 + 55')
 })
 
 test('usage helpers add only the fields the adapter reported', () => {

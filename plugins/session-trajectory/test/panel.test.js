@@ -498,6 +498,68 @@ test('the pane re-reads only a stale session when it becomes visible again', asy
   }
 })
 
+test('a read aborted when the session goes away does not strand the session it returns to', async () => {
+  const gates = []
+  const call = (endpoint, payload = {}, signal) => new Promise((resolve, reject) => {
+    gates.push({ endpoint, payload, resolve })
+    signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+  })
+  const step = (turn, n) => ({ turn, step: n, startSeq: turn * 10, requestThroughSeq: turn * 10 + 1 })
+  const trace = { sessionId: 'x', steps: [step(1, 1), step(2, 1)], nextBeforeSeq: null, selected: step(2, 1), prompt: { header: null, system: null, messages: [], omitted: {} } }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0, storage: { getItem: () => 'en', setItem() {} } })
+  const element = sessionId => react.createElement(Pane, { sessionId, visible: true, active: true })
+  const reads = sessionId => gates.filter(gate => gate.endpoint === 'session-trace' && gate.payload.sessionId === sessionId && gate.payload.turn === undefined)
+  try {
+    react.render(element('classic-a'))
+    await settle()
+    assert.equal(reads('classic-a').length, 1)
+    reads('classic-a')[0].resolve(trace)
+    let tree = await show(react, element('classic-a'))
+    assert.equal(findAll(tree, hasClass('st-step')).length, 2)
+
+    await show(react, element('classic-b'))
+    assert.equal(reads('classic-b').length, 1, 'another session is being read')
+    await show(react, element(''))
+
+    react.render(element('classic-a'))
+    await settle()
+    const again = reads('classic-a')
+    assert.equal(again.length, 2, 'coming back to a session whose state was reset reads it again')
+    again[1].resolve(trace)
+    tree = await show(react, element('classic-a'))
+    assert.equal(findAll(tree, hasClass('st-step')).length, 2)
+    assert.doesNotMatch(textOf(tree), /Loading/)
+
+    findAll(tree, hasClass('st-step')).find(node => textOf(node).includes('Turn 1')).props.onClick()
+    tree = await show(react, element('classic-a'))
+    assert.ok(gates.some(gate => gate.endpoint === 'session-trace' && gate.payload.sessionId === 'classic-a' && gate.payload.turn === 1),
+      'a step of that session is read')
+  } finally {
+    react.unmount()
+  }
+})
+
+test('a request header without a provider names the model alone', async () => {
+  const journal = buildJournal()
+  const host = createHost(journal)
+  const call = async (endpoint, payload = {}, signal) => {
+    const value = await host.call(endpoint, payload, signal)
+    if (endpoint === 'session-trace' && value?.prompt?.header) value.prompt.header = { config: { model: 'two' } }
+    return value
+  }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0, storage: { getItem: () => 'en', setItem() {} } })
+  const element = react.createElement(Pane, { sessionId: 'classic-a', visible: true })
+  try {
+    const tree = await show(react, element)
+    const summary = findAll(tree, hasClass('st-card-summary')).map(textOf).find(text => text.startsWith('Request configuration'))
+    assert.equal(summary, 'Request configuration · two')
+  } finally {
+    react.unmount()
+  }
+})
+
 test('fetchStepEvents pages backwards, pins the snapshot and reports completeness', async () => {
   const event = seq => ({ seq, time: seq, type: 'step/end', data: {} })
   const calls = []

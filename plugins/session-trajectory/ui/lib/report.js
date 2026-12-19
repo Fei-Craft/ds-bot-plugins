@@ -4,6 +4,7 @@
 
 import { formatBytes, formatClock, formatDuration, formatInt, prettyJson, truncateText } from './format.js'
 import { usageTotal } from './journal.js'
+import { byteLength } from './prompt.js'
 
 export const REPORT_RAW_LIMIT = 8000
 
@@ -111,7 +112,7 @@ export function buildStepReport({ sessionId, range, metrics = null, tools = [], 
 
   if (prompt !== null) {
     const messages = Array.isArray(prompt.messages) ? prompt.messages.length : 0
-    lines.push('', `## ${t.prompt}`, '', `- ${messages} ${t.messages} · ${formatBytes(JSON.stringify(prompt).length)}`)
+    lines.push('', `## ${t.prompt}`, '', `- ${messages} ${t.messages} · ${formatBytes(byteLength(prompt))}`)
     const raw = prettyJson(prompt, REPORT_RAW_LIMIT)
     const cap = raw.truncated ? ` (${t.truncated.replace('{limit}', String(REPORT_RAW_LIMIT))})` : ''
     lines.push('', `## ${t.raw}${cap}`, '', '```json', raw.text, '```')

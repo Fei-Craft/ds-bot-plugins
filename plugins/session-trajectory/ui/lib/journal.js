@@ -255,7 +255,15 @@ export function stepMetrics(events, range, { complete = true } = {}) {
         break
     }
   }
-  for (const row of billed.values()) usage = mergeUsage(usage, row)
+  // totalTokens is a per-attempt figure. Adding the field across attempts would keep one
+  // attempt's total and drop the others', so the step's total is what each attempt billed.
+  let totalTokens = 0
+  for (const row of billed.values()) {
+    usage = mergeUsage(usage, row)
+    const billedTotal = usageTotal(row)
+    if (billedTotal !== null) totalTokens += billedTotal
+  }
+  if (usage !== null) usage.totalTokens = totalTokens
   metrics.usage = usage
   metrics.toolCalls = calls.size
   for (const call of calls.values()) {

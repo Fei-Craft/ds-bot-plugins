@@ -16,8 +16,12 @@ export async function writeClipboard(text, doc = globalThis.document) {
   area.style.position = 'fixed'
   area.style.opacity = '0'
   doc.body.appendChild(area)
-  area.select()
-  const copied = typeof doc.execCommand === 'function' && doc.execCommand('copy')
-  area.remove()
+  let copied = false
+  try {
+    area.select()
+    copied = typeof doc.execCommand === 'function' && doc.execCommand('copy')
+  } finally {
+    area.remove()
+  }
   if (!copied) throw new Error('The window refused the copy')
 }

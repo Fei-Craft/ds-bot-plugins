@@ -35,6 +35,19 @@ test('buildStepReport names the step, its figures and its tools', () => {
   assert.ok(report.includes('\n\n' + FENCE + 'json\n'))
 })
 
+test('buildStepReport sizes the prompt in UTF-8 bytes and survives a prompt it cannot serialize', () => {
+  const prompt = { messages: [{ text: '中文' }] }
+  const report = buildStepReport({ sessionId: 'classic-a', range, metrics: null, tools: [], prompt })
+  const utf8 = new TextEncoder().encode(JSON.stringify(prompt, null, 2)).length
+  assert.notEqual(utf8, JSON.stringify(prompt).length, 'the fixture separates bytes from code units')
+  assert.ok(report.includes(`- 1 messages · ${utf8} B`), report.slice(0, 500))
+
+  const cyclic = { messages: [] }
+  cyclic.self = cyclic
+  const text = buildStepReport({ sessionId: 'classic-a', range, metrics: null, tools: [], prompt: cyclic })
+  assert.match(text, /## Raw prompt JSON/)
+})
+
 test('buildStepReport writes Chinese when asked and caps the raw JSON', () => {
   const big = { messages: [{ text: 'x'.repeat(REPORT_RAW_LIMIT * 2) }] }
   const report = buildStepReport({ sessionId: 'classic-a', range, metrics: null, tools: [], prompt: big, lang: 'zh' })

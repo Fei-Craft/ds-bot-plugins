@@ -236,10 +236,14 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     const listKey = useRef('')
     const listAt = useRef(0)
     const pageAbort = useRef(null)
-    // True while a session read is in flight. The effects that read a step run in the
-    // same commit as the read that empties the caches, so they would otherwise ask for
-    // the step the reader is leaving.
-    const reading = useRef(false)
+    // The session read in flight, if any. The effects that read a step run in the same
+    // commit as the read that empties the caches, so they would otherwise ask for the
+    // step the reader is leaving.
+    const readController = useRef(null)
+    // True once a read has emptied the panel and until one finishes. A read that was
+    // aborted leaves an empty panel, which the fresh-session guard must not mistake
+    // for a loaded one.
+    const stateReset = useRef(false)
 
     const selectedRange = useMemo(
       () => steps.find(step => step.key === selectedKey) ?? null,
@@ -303,11 +307,12 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     useEffect(() => {
       if (!visible || sessionId === '') return undefined
       // Becoming visible again re-reads only a stale session; Refresh always does.
-      if (loadedSession.current === sessionId && loadedNonce.current === nonce
+      if (!stateReset.current && loadedSession.current === sessionId && loadedNonce.current === nonce
         && now() - loadedAt.current <= STALE_MS) return undefined
       pageAbort.current?.abort()
       const controller = new AbortController()
-      reading.current = true
+      readController.current = controller
+      stateReset.current = true
       setPageFailure(null)
       promptCache.current = new Map()
       eventsCache.current = new Map()
@@ -326,8 +331,11 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       ;(async () => {
         try {
           const value = await call('session-trace', { sessionId }, controller.signal)
+          if (readController.current === controller) {
+            readController.current = null
+            stateReset.current = false
+          }
           if (controller.signal.aborted) return
-          reading.current = false
           const selected = value?.selected ?? null
           const next = new Map()
           if (selected !== null) next.set(stepKey(selected), { selected, prompt: value?.prompt ?? null })
@@ -341,8 +349,11 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           loadedSession.current = sessionId
           loadedNonce.current = nonce
         } catch (error) {
+          if (readController.current === controller) {
+            readController.current = null
+            stateReset.current = false
+          }
           if (controller.signal.aborted) return
-          reading.current = false
           setFailure(describeError(error))
           setPhase(error?.code === 'bot/refused' ? 'refused' : 'error')
           loadedAt.current = now()
@@ -350,12 +361,15 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           loadedNonce.current = nonce
         }
       })()
-      return () => controller.abort()
+      return () => {
+        controller.abort()
+        if (readController.current === controller) readController.current = null
+      }
     }, [visible, sessionId, nonce, call, now])
 
     // A step the reader picked whose prompt is not in hand yet.
     useEffect(() => {
-      if (!visible || reading.current || phase !== 'ready' || selectedKey === null) return undefined
+      if (!visible || readController.current !== null || phase !== 'ready' || selectedKey === null) return undefined
       const cached = promptCache.current.get(selectedKey)
       if (cached !== undefined) {
         setPromptState(cached.prompt === null ? 'empty' : 'ready')
@@ -383,7 +397,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     // The selected step's journal events, and the figures read from them.
     useEffect(() => {
-      if (!visible || reading.current || phase !== 'ready' || selectedRange === null) return undefined
+      if (!visible || readController.current !== null || phase !== 'ready' || selectedRange === null) return undefined
       const key = selectedRange.key
       const cached = eventsCache.current.get(key)
       if (cached !== undefined) {
@@ -417,7 +431,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     // Figures for the newest steps, so the list shows more than a label before
     // a step is opened. Older steps get theirs when they are opened.
     useEffect(() => {
-      if (!visible || reading.current || phase !== 'ready') return undefined
+      if (!visible || readController.current !== null || phase !== 'ready') return undefined
       const controller = new AbortController()
       const wanted = [...steps].reverse()
         .filter(step => step.key !== selectedKey && !metricsCache.current.has(step.key))
@@ -559,7 +573,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           : null,
         header === null ? null : h('details', { className: 'st-card' },
           h('summary', { className: 'st-card-summary' },
-            t('requestConfig') + ' · ' + header.provider + '/' + header.model
+            t('requestConfig') + ' · ' + (header.provider === '' ? header.model : header.provider + '/' + header.model)
             + (header.tools.length > 0 ? ' · ' + toolsLabel(header.tools.length, t) : '')),
           h('dl', { className: 'st-kv' },
             header.reasoningEffort === '' ? null : h('div', { key: 'effort' }, h('dt', null, 'reasoningEffort'), h('dd', null, header.reasoningEffort)),
