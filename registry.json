@@ -92,7 +92,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-divination",
-        "spec": "github:Fei-Craft/ds-bot-plugins#17dfeaced267ba5d0f29d8da629f4d108128ded2&path:plugins/divination"
+        "spec": "github:Fei-Craft/ds-bot-plugins#9b501f579a6a091601c69eb0e4781d0e3f59a3aa&path:plugins/divination"
       },
       "locales": {
         "zh": {
