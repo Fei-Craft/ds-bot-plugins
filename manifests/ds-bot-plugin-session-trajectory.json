@@ -16,7 +16,7 @@
   "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
   "install": {
     "packageName": "ds-bot-plugin-session-trajectory",
-    "spec": "github:Fei-Craft/ds-bot-plugins#9dab11f3d936262fb8cca498e15cf2cba7eb7e64&path:plugins/session-trajectory"
+    "spec": "github:Fei-Craft/ds-bot-plugins#420ec4684fe3932cdc7fd7343a36aed193ec0c2f&path:plugins/session-trajectory"
   },
   "locales": {
     "zh": {
