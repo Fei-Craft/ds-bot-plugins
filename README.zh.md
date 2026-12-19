@@ -26,6 +26,8 @@ DS Bot 的 **插件面板（Plugins）** 默认拉取本仓库的 [`registry.jso
 
 ## 如何提交插件
 
+完整流程、规则和怎么测试改动见 [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md#如何提交插件)。简要步骤：
+
 1. Fork 本仓库，参照 `schema/plugin.schema.json` 在 `manifests/` 下新增 `<插件名>.json`。
 2. 运行 `npm run build` 更新 `registry.json`，并跑 `npm run validate` 确认通过。
 3. 提交 Pull Request。GitHub Actions 会自动校验 schema、安全 URL、无明文凭据以及索引同步。
