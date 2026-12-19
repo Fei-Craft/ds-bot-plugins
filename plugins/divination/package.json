@@ -1,0 +1,35 @@
+{
+  "name": "ds-bot-plugin-divination",
+  "version": "0.1.0",
+  "description": "Chinese divination (Meihua Yishu) as a DS Bot sidebar app: cast by time, numbers, coins or day, read the hexagram, browse all 64 hexagrams and the sexagenary calendar.",
+  "type": "module",
+  "main": "index.js",
+  "license": "Apache-2.0",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "ui",
+    "licenses",
+    "NOTICE.md",
+    "README.md"
+  ],
+  "keywords": [
+    "ds-bot",
+    "dsh",
+    "dsh-plugin",
+    "divination",
+    "iching",
+    "sidebar"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dsBot": {
+    "ui": {
+      "entry": "./ui/index.js",
+      "name": "灵签易占"
+    }
+  }
+}
