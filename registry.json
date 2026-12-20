@@ -92,7 +92,7 @@
       "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
       "install": {
         "packageName": "ds-bot-plugin-rhp-charts",
-        "spec": "github:Fei-Craft/ds-bot-plugins#aa9292d0099874c0c47061f9f4ef9908fa50d0ab&path:plugins/rhp-charts"
+        "spec": "github:Fei-Craft/ds-bot-plugins#3911ef06d6b87bba2b22dca72da47858377257bf&path:plugins/rhp-charts"
       },
       "locales": {
         "zh": {
