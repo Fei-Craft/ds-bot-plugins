@@ -100,6 +100,35 @@
           "description": "Artideck 兼容层：在本机用 Git 拉取上游 Artideck 最新发布并在加载前校验，每日跟随上游新版本，因此批准本插件并不会固定上游代码。仅对启用本插件的 Bot 生效，默认跳过群聊。需要 Git 与 Node.js。上游采用 Artideck License 1.1。"
         }
       }
+    },
+    {
+      "id": "dsh:dsbot-starboard",
+      "name": "Starboard",
+      "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
+      "author": "HEKI111",
+      "version": "0.2.4",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "collaboration",
+        "dashboard",
+        "starboard"
+      ],
+      "homepage": "https://github.com/HEKI111/dsbot-starboard",
+      "repository": "https://github.com/HEKI111/dsbot-starboard",
+      "install": {
+        "packageName": "dsbot-starboard",
+        "spec": "dsbot-starboard@latest"
+      },
+      "locales": {
+        "zh": {
+          "name": "Starboard",
+          "description": "DS Bot 实时协作星图：展示活跃任务、私聊委派、等待关系和原生 Bot 形象。"
+        }
+      }
     }
   ]
 }

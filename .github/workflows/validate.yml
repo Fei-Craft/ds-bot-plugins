@@ -17,5 +17,5 @@ jobs:
           node-version: 24
       - name: Validate plugin manifests and registry.json
         run: npm run validate
-      - name: Test plugin code
+      - name: Test registry and plugin code
         run: npm test
