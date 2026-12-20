@@ -546,8 +546,13 @@ test('runner: stop during the swap dispose window never mounts or records the ne
     assert.equal(activates, 1)
     const updating = runner.checkForUpdate()
     await waitFor(() => disposes === 1)
-    await runner.stop()
+    let stopResolved = false
+    const stopping = Promise.resolve(runner.stop()).then(() => { stopResolved = true })
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(stopResolved, false, 'stop() must wait for an in-flight swap() previous.dispose() to finish')
     releaseDispose()
+    await stopping
+    assert.equal(stopResolved, true)
     await updating
     assert.equal(activates, 1)
     assert.equal(runner.liveVersion, null)

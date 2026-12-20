@@ -421,6 +421,7 @@ export function createRunner({
   let disposed = false
   let timer = null
   let inFlight = null
+  let disposing = null
   let current = initialPolicy ?? { allow: () => true }
   const policy = { allow: agent => current.allow(agent) }
   // `stop()` aborts every git child process this runner still has in flight,
@@ -448,6 +449,24 @@ export function createRunner({
     timer = null
   }
 
+  function disposeFiber(fiber, label) {
+    if (!fiber || typeof fiber.dispose !== 'function') return null
+    let result
+    try {
+      result = fiber.dispose()
+    } catch (error) {
+      log('warn', `${label}: ${error?.message ?? error}`)
+      return null
+    }
+    const promise = Promise.resolve(result)
+      .catch(error => log('warn', `${label}: ${error?.message ?? error}`))
+      .finally(() => {
+        if (disposing === promise) disposing = null
+      })
+    disposing = promise
+    return promise
+  }
+
   async function swap(version, module) {
     const previous = live
     // Tear the old instance down before mounting the new one: both register
@@ -457,13 +476,9 @@ export function createRunner({
     // looks live, and abort mounting when stop() lands in the dispose window.
     live = null
     liveVersion = null
-    if (previous && typeof previous.dispose === 'function') {
-      try {
-        await previous.dispose()
-      } catch (error) {
-        log('warn', `failed to dispose old Artideck: ${error.message}`)
-      }
-    }
+    if (disposing) await disposing
+    const teardown = disposeFiber(previous, 'failed to dispose old Artideck')
+    if (teardown) await teardown
     if (disposed) return false
     live = activate(module, policy)
     liveVersion = version
@@ -601,9 +616,20 @@ export function createRunner({
       const previous = live
       live = null
       liveVersion = null
+      const pending = disposing
       if (previous && typeof previous.dispose === 'function') {
-        return Promise.resolve(previous.dispose()).catch(error => log('warn', `failed to dispose Artideck: ${error.message}`))
+        if (!pending) {
+          return disposeFiber(previous, 'failed to dispose Artideck') ?? undefined
+        }
+        const chained = pending
+          .then(() => disposeFiber(previous, 'failed to dispose Artideck'))
+          .finally(() => {
+            if (disposing === chained) disposing = null
+          })
+        disposing = chained
+        return chained
       }
+      if (pending) return pending
     },
     get liveVersion() {
       return liveVersion

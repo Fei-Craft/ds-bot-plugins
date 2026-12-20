@@ -36,6 +36,7 @@ async function main() {
     process.exit(1)
   }
   console.log(`ok v${version} (${ensured.skills} skills)`)
+  process.exit(0)
 }
 
 main().catch(error => {

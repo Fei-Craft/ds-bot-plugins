@@ -27,15 +27,17 @@ test('upstream-watch: report runs on check failure and tolerates a missing log a
   assert.match(report, /actions\/download-artifact@v4\n\s+continue-on-error:\s*true/)
 })
 
-test('upstream-watch: check uploads its log on failure but tolerates there being none', () => {
+test('upstream-watch: check uploads its log on failure, bounds runtime, and drops credentials', () => {
   const check = jobBlock('check')
+  assert.match(check, /timeout-minutes:\s*10/)
   assert.match(check, /if-no-files-found:\s*warn/)
   assert.doesNotMatch(check, /if-no-files-found:\s*error/)
   assert.match(check, /persist-credentials:\s*false/)
 })
 
-test('upstream-watch: report truncates check.log, escapes backtick fences, and uses --body-file', () => {
+test('upstream-watch: report checks regular file, truncates check.log, escapes backtick fences, and uses --body-file', () => {
   const report = jobBlock('report')
+  assert.match(report, /\[\s*-f\s+"\$log_file"\s*\]\s*&&\s*\[\s*-s\s+"\$log_file"\s*\]/)
   assert.match(report, /tail\s+-c\s+"\$max_bytes"/)
   assert.match(report, /gsub\(\/```\/,/)
   assert.match(report, /gh issue comment "\$number" --body-file "\$body_file"/)
