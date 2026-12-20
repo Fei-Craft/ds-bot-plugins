@@ -1,0 +1,28 @@
+{
+  "id": "dsh:ds-bot-plugin-session-trajectory",
+  "name": "Session Trajectory",
+  "description": "Sidebar app that reads a DS Bot Classic session's model steps: the recorded prompt of each step, its tool calls and results, token usage and timing from the journal, with search, an events inspector and a Markdown report. Adapted from mmc-trajectory by avatasia (MIT).",
+  "author": "avatasia (original); DS Bot sidebar adaptation",
+  "category": "dev",
+  "kind": "dsh",
+  "version": "0.1.0",
+  "featured": true,
+  "tags": [
+    "session",
+    "trace",
+    "trajectory",
+    "prompt",
+    "sidebar"
+  ],
+  "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+  "install": {
+    "packageName": "ds-bot-plugin-session-trajectory",
+    "spec": "github:Fei-Craft/ds-bot-plugins#744fe2e7f698931a0d532e62c6ac37b5028a944a&path:plugins/session-trajectory"
+  },
+  "locales": {
+    "zh": {
+      "name": "会话轨迹",
+      "description": "侧边栏应用：读取 DS Bot Classic 会话的模型步骤，展示每一步录制的提示词、工具调用与结果、从日志得到的 token 用量与耗时，支持搜索、事件检查器与 Markdown 报告。改编自 avatasia 的 mmc-trajectory（MIT）。"
+    }
+  }
+}
