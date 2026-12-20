@@ -163,7 +163,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
         start > 0 ? '\u2026' : null,
         highlighted(text.slice(start, end), needle),
         end < text.length ? '\u2026' : null),
-      end < text.length
+      start > 0 || end < text.length
         ? h('button', { type: 'button', className: 'st-link', onClick: () => setOpen(true) },
           t('showAll', { count: formatInt(text.length) }))
         : null)
@@ -185,7 +185,9 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     return h('details', {
       className: 'st-card st-event',
       open,
-      onToggle: toggle => setExpanded(toggle.currentTarget.open),
+      onToggle: toggle => {
+        if (needle === '') setExpanded(toggle.currentTarget.open)
+      },
     },
     h('summary', { className: 'st-card-summary' },
       h('span', { className: 'st-event-seq' }, '#' + event.seq),
@@ -283,6 +285,9 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     // The host's own session changes when the reader switches chats.
     useEffect(() => { setSessionId(hostSessionId) }, [hostSessionId])
 
+    // Reset role filter when moving to another session or step.
+    useEffect(() => { setRole('all') }, [sessionId, selectedKey])
+
     // The Classic sessions this host owns, for the picker.
     useEffect(() => {
       if (!visible) return undefined
@@ -305,11 +310,41 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     // The newest page of model steps, with the latest step's recorded prompt.
     useEffect(() => {
-      if (!visible || sessionId === '') return undefined
+      if (sessionId === '') {
+        pageAbort.current?.abort()
+        pageAbort.current = null
+        readController.current = null
+        stateReset.current = true
+        loadedSession.current = ''
+        loadedNonce.current = -1
+        loadedAt.current = 0
+        promptCache.current = new Map()
+        eventsCache.current = new Map()
+        metricsCache.current = new Map()
+        setPaging(false)
+        setPageFailure(null)
+        setPhase('idle')
+        setFailure(null)
+        setSteps([])
+        setNextBeforeSeq(null)
+        setPaged(false)
+        setSelectedKey(null)
+        setPrompts(new Map())
+        setMetrics(new Map())
+        setEvents(null)
+        setEventsState('idle')
+        setEventsFailure(null)
+        setPromptState('idle')
+        setPromptFailure(null)
+        return undefined
+      }
+      if (!visible) return undefined
       // Becoming visible again re-reads only a stale session; Refresh always does.
       if (!stateReset.current && loadedSession.current === sessionId && loadedNonce.current === nonce
         && now() - loadedAt.current <= STALE_MS) return undefined
       pageAbort.current?.abort()
+      pageAbort.current = null
+      setPaging(false)
       const controller = new AbortController()
       readController.current = controller
       stateReset.current = true
@@ -369,7 +404,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     // A step the reader picked whose prompt is not in hand yet.
     useEffect(() => {
-      if (!visible || readController.current !== null || phase !== 'ready' || selectedKey === null) return undefined
+      if (!visible || sessionId === '' || readController.current !== null || phase !== 'ready' || selectedKey === null) return undefined
       const cached = promptCache.current.get(selectedKey)
       if (cached !== undefined) {
         setPromptState(cached.prompt === null ? 'empty' : 'ready')
@@ -397,7 +432,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
 
     // The selected step's journal events, and the figures read from them.
     useEffect(() => {
-      if (!visible || readController.current !== null || phase !== 'ready' || selectedRange === null) return undefined
+      if (!visible || sessionId === '' || readController.current !== null || phase !== 'ready' || selectedRange === null) return undefined
       const key = selectedRange.key
       const cached = eventsCache.current.get(key)
       if (cached !== undefined) {
@@ -431,7 +466,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     // Figures for the newest steps, so the list shows more than a label before
     // a step is opened. Older steps get theirs when they are opened.
     useEffect(() => {
-      if (!visible || readController.current !== null || phase !== 'ready') return undefined
+      if (!visible || sessionId === '' || readController.current !== null || phase !== 'ready') return undefined
       const controller = new AbortController()
       const wanted = [...steps].reverse()
         .filter(step => step.key !== selectedKey && !metricsCache.current.has(step.key))
@@ -465,7 +500,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     }, [t])
 
     const loadOlder = useCallback(async () => {
-      if (!Number.isSafeInteger(nextBeforeSeq) || paging) return
+      if (sessionId === '' || !Number.isSafeInteger(nextBeforeSeq) || paging) return
       pageAbort.current?.abort()
       const controller = new AbortController()
       pageAbort.current = controller
@@ -491,7 +526,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           setSelectedKey(key)
         }
       } catch (error) {
-        if (!controller.signal.aborted) setPageFailure(describeError(error))
+        if (!controller.signal.aborted && sessionRef.current === sessionId) setPageFailure(describeError(error))
       } finally {
         if (pageAbort.current === controller) {
           pageAbort.current = null
@@ -544,7 +579,7 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       },
       h('div', { className: 'st-card-head' },
         h('span', { className: 'st-role' }, labelled(t, 'role_', message.role)),
-        h('span', { className: 'st-badge' }, '#' + (message.index + 1)),
+        message.index < 0 ? null : h('span', { className: 'st-badge' }, '#' + (message.index + 1)),
         message.sourceLabel === '' ? null : h('span', { className: 'st-source' }, message.sourceLabel),
         message.isError ? h('span', { className: 'st-badge', 'data-tone': 'error' }, t('failed')) : null,
         pair !== undefined && pair.callIndex !== null
@@ -565,8 +600,10 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
       if (normalized === null) return h('p', { className: 'st-empty' }, t('noPrompt'))
       const header = normalized.header
       const omitted = normalized.omitted
-      const byRole = normalized.counts.byRole
-      const chips = ['all', ...ROLES.filter(name => (byRole[name] ?? 0) > 0)]
+      const roleCounts = normalized.system === null
+        ? normalized.counts.byRole
+        : { ...normalized.counts.byRole, [normalized.system.role]: (normalized.counts.byRole[normalized.system.role] ?? 0) + 1 }
+      const chips = ['all', ...ROLES.filter(name => (roleCounts[name] ?? 0) > 0)]
       return h(Fragment, null,
         omitted.header || omitted.system || omitted.messages > 0
           ? h('p', { className: 'st-note' }, t('omitted'))
@@ -592,7 +629,8 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
           className: 'st-btn',
           'aria-pressed': role === name,
           onClick: () => setRole(name),
-        }, labelled(t, 'role_', name) + ' ' + (name === 'all' ? normalized.counts.messages + (normalized.system === null ? 0 : 1) : byRole[name])))),
+        }, (name === 'all' ? t('roleAll') : labelled(t, 'role_', name))
+          + ' ' + (name === 'all' ? normalized.counts.messages + (normalized.system === null ? 0 : 1) : roleCounts[name])))),
         messages.length === 0
           ? h('p', { className: 'st-empty' }, t('noHits'))
           : h('div', { className: 'st-list' }, messages.map(message => renderMessage(message, t))))
@@ -799,8 +837,9 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
     }
 
     let body
-    if (sessionId === '') body = h('p', { className: 'st-empty' }, t('noSessions'))
-    else if (phase === 'idle' || phase === 'loading') body = h('p', { className: 'st-empty', role: 'status' }, t('loading'))
+    if (sessionId === '') {
+      body = h('p', { className: 'st-empty' }, options !== null && options.length > 0 ? t('pickSession') : t('noSessions'))
+    } else if (phase === 'idle' || phase === 'loading') body = h('p', { className: 'st-empty', role: 'status' }, t('loading'))
     else if (phase === 'refused') body = h('p', { className: 'st-empty' }, t('refused'))
     else if (phase === 'error') {
       body = h('div', { className: 'st-card' },
@@ -835,7 +874,10 @@ export function createPane(React, { call, now = () => Date.now(), storage } = {}
             onChange: event => setSessionId(event.target.value),
           }, options.length === 0
             ? h('option', { value: '' }, t('noSessions'))
-            : options.map(option => h('option', { key: option.value, value: option.value }, option.label))),
+            : [
+              sessionId === '' ? h('option', { key: '', value: '', disabled: true }, t('selectSession')) : null,
+              ...options.map(option => h('option', { key: option.value, value: option.value }, option.label)),
+            ]),
         note === '' ? null : h('p', { className: 'st-note', role: 'status' }, note)),
       body)
   }

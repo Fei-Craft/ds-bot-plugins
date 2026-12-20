@@ -24,11 +24,13 @@ export function createApi({ fetchImpl, timeoutMs = 40_000 } = {}) {
         signal: withTimeout(signal, timeoutMs),
       })
       const body = await response.json().catch(() => null)
+      if (body !== null && typeof body === 'object' && body.ok === false) {
+        throw failure(body.error?.message ?? 'The host refused the request', body.error?.code ?? 'bot/error')
+      }
       if (!response.ok) throw failure(`HTTP ${response.status}`, `HTTP_${response.status}`)
       if (body === null || typeof body !== 'object' || typeof body.ok !== 'boolean') {
         throw failure('The host sent an answer this panel cannot read', 'bad-response')
       }
-      if (!body.ok) throw failure(body.error?.message ?? 'The host refused the request', body.error?.code ?? 'bot/error')
       return body.value
     } catch (error) {
       if (error?.name === 'TimeoutError') {

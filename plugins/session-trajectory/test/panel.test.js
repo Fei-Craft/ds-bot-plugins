@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
+import { createApi } from '../ui/api.js'
 import { apply } from '../ui/index.js'
 import { LANG_KEY } from '../ui/lib/i18n.js'
 import { createPane, fetchStepEvents, MAX_PAGES, PAGE_SIZE } from '../ui/pane.js'
@@ -599,4 +600,182 @@ test('fetchStepEvents gives up after the page budget and says the step is partia
   assert.equal(asked.length, MAX_PAGES)
   assert.equal(result.complete, false)
   assert.equal(result.events.length, MAX_PAGES)
+})
+
+test('empty host sessionId with existing Classic sessions offers a placeholder option and allows selecting the only session', async () => {
+  const { host, react, element } = setup({ hostSessionId: '' })
+  try {
+    let tree = await show(react, element)
+    const select = find(tree, hasClass('st-select'))
+    assert.ok(select, 'session picker must render')
+    assert.equal(select.props.value, '')
+    const opts = findAll(select, node => node.type === 'option')
+    assert.equal(opts.length, 2, 'must include empty placeholder plus the single Classic session')
+    assert.equal(opts[0].props.value, '')
+    assert.equal(opts[0].props.disabled, true)
+    assert.equal(opts[1].props.value, 'classic-a')
+    assert.match(textOf(tree), /Pick a Classic session above\./)
+    assert.doesNotMatch(textOf(tree), /This host lists no Classic session\./)
+    assert.equal(host.asked.some(entry => entry.endpoint === 'session-trace' || entry.endpoint === 'session-page'), false,
+      'must not query trace or page while sessionId is empty')
+
+    select.props.onChange({ target: { value: 'classic-a' } })
+    tree = await show(react, element)
+    assert.match(textOf(tree), /Turn 2 · Step 1/)
+    assert.equal(find(tree, hasClass('st-select')).props.value, 'classic-a')
+  } finally {
+    react.unmount()
+  }
+})
+
+test('switching from a loaded session to empty sessionId aborts loadOlder, resets state, and sends no empty-session requests', async () => {
+  const journal = buildJournal()
+  const host = createHost(journal)
+  const asked = []
+  let rejectOlder = null
+  let olderAborted = false
+  let firstTrace = true
+  const call = (endpoint, payload = {}, signal) => {
+    asked.push({ endpoint, payload })
+    if (endpoint === 'session-trace' && payload.beforeSeq !== undefined) {
+      return new Promise((_, reject) => {
+        rejectOlder = reject
+        signal?.addEventListener('abort', () => {
+          olderAborted = true
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+        })
+      })
+    }
+    return host.call(endpoint, payload, signal).then((value) => {
+      if (endpoint === 'session-trace' && firstTrace) {
+        firstTrace = false
+        return { ...value, nextBeforeSeq: journal.second }
+      }
+      return value
+    })
+  }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0 + 60_000, storage: { getItem: () => 'en', setItem() {} } })
+  const element = sessionId => react.createElement(Pane, { sessionId, visible: true, active: true })
+  try {
+    let tree = await show(react, element('classic-a'))
+    assert.equal(findAll(tree, hasClass('st-step')).length, 2)
+
+    // Start paging older steps, then switch host sessionId to '' while paging is in flight.
+    findAll(tree, node => textOf(node) === 'Older steps')[0].props.onClick()
+    react.render(element('classic-a'))
+    await settle()
+    assert.equal(typeof rejectOlder, 'function')
+
+    const beforeEmpty = asked.length
+    tree = await show(react, element(''))
+
+    assert.equal(olderAborted, true, 'in-flight loadOlder must be aborted when sessionId becomes empty')
+    assert.equal(findAll(tree, hasClass('st-step')).length, 0, 'loaded steps must be cleared')
+    assert.match(textOf(tree), /Pick a Classic session above\./)
+
+    const emptyCalls = asked.slice(beforeEmpty).filter(entry =>
+      (entry.endpoint === 'session-trace' || entry.endpoint === 'session-page') && entry.payload?.sessionId === '')
+    assert.deepEqual(emptyCalls, [], 'step effects must never fire invalid empty sessionId requests')
+
+    // Returning to classic-a must re-read cleanly without leaking any stale pageFailure.
+    tree = await show(react, element('classic-a'))
+    assert.equal(findAll(tree, hasClass('st-step')).length, 2)
+    assert.equal(find(tree, node => node.props?.role === 'alert'), undefined, 'no stale pageFailure may leak back')
+  } finally {
+    react.unmount()
+  }
+})
+
+test('role chips translate All in Chinese, include standalone system prompt without #0, and reset when changing steps', async () => {
+  const { react, element } = setup({ storage: { getItem: () => 'zh', setItem() {} } })
+  try {
+    let tree = await show(react, element)
+    const chips = find(tree, hasClass('st-chips'))
+    const chipLabels = findAll(chips, node => node.type === 'button').map(node => textOf(node).trim())
+    assert.equal(chipLabels[0], '全部 4', 'roleAll key must be used instead of role_all')
+    assert.ok(chipLabels.includes('系统 1'), 'standalone prompt.system must get a System filter chip')
+    assert.doesNotMatch(textOf(tree), /#0/, 'standalone system prompt must not show #0')
+
+    // Filter to System only, then switch to Turn 1: filter must reset to All.
+    findAll(chips, node => node.type === 'button').find(node => textOf(node).startsWith('系统')).props.onClick()
+    tree = await show(react, element)
+    assert.equal(findAll(tree, hasClass('st-message')).length, 1)
+
+    findAll(tree, hasClass('st-step')).find(node => textOf(node).includes('第 1 轮')).props.onClick()
+    tree = await show(react, element)
+    const afterSwitch = findAll(find(tree, hasClass('st-chips')), node => node.type === 'button')
+    assert.equal(afterSwitch[0].props['aria-pressed'], true, 'role filter resets to All on step switch')
+    assert.equal(findAll(tree, hasClass('st-message')).length, 2)
+  } finally {
+    react.unmount()
+  }
+})
+
+test('long-text search hit at the tail keeps Show all and EventCard collapses after clearing search', async () => {
+  const journal = buildJournal()
+  // Place a unique needle at the very end of a long message so start > 0 && end === text.length.
+  const tailMsg = 'a'.repeat(1200) + ' TAIL_MARKER'
+  const host = createHost(journal)
+  const call = async (endpoint, payload = {}, signal) => {
+    const value = await host.call(endpoint, payload, signal)
+    if (endpoint === 'session-trace' && value?.prompt?.messages?.length > 0) {
+      return {
+        ...value,
+        prompt: {
+          ...value.prompt,
+          messages: [
+            { id: 'tail-1', role: 'user', content: [{ type: 'text', text: tailMsg }], source: { kind: 'user' } },
+          ],
+        },
+      }
+    }
+    return value
+  }
+  const react = createReact()
+  const Pane = createPane(react, { call, now: () => T0 + 60_000, storage: { getItem: () => 'en', setItem() {} } })
+  const element = react.createElement(Pane, { sessionId: 'classic-a', visible: true, active: true })
+  try {
+    let tree = await show(react, element)
+    find(tree, node => node.props?.type === 'search').props.onChange({ target: { value: 'TAIL_MARKER' } })
+    tree = await show(react, element)
+    const msg = find(tree, hasClass('st-message'))
+    const showAllBtn = find(msg, node => textOf(node).startsWith('Show all'))
+    assert.ok(showAllBtn, 'Show all must remain visible when start > 0 and end === text.length')
+
+    // Switch to Events tab while search is active, simulate native toggle firing, then clear search.
+    const tab = name => findAll(tree, node => node.props?.role === 'tab').find(node => textOf(node).startsWith(name))
+    tab('Events').props.onClick()
+    tree = await show(react, element)
+    find(tree, node => node.props?.type === 'search').props.onChange({ target: { value: 'step' } })
+    tree = await show(react, element)
+    const ev = find(tree, hasClass('st-event'))
+    assert.equal(ev.props.open, true, 'matching event opens during search')
+    ev.props.onToggle({ currentTarget: { open: true } })
+
+    find(tree, node => node.props?.type === 'search').props.onChange({ target: { value: '' } })
+    tree = await show(react, element)
+    const collapsed = findAll(tree, hasClass('st-event'))
+    assert.ok(collapsed.length > 0)
+    assert.equal(collapsed.every(node => node.props.open === false), true,
+      'clearing search must collapse events that were only opened by search')
+  } finally {
+    react.unmount()
+  }
+})
+
+test('createApi preserves structured JSON error codes on non-2xx responses', async () => {
+  const refused = createApi({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ ok: false, error: { code: 'bot/refused', message: 'Classic only' } }),
+    }),
+  })
+  await assert.rejects(refused('session-trace', {}), error => error.code === 'bot/refused' && error.message === 'Classic only')
+
+  const httpOnly = createApi({
+    fetchImpl: async () => ({ ok: false, status: 503, json: async () => null }),
+  })
+  await assert.rejects(httpOnly('session-trace', {}), error => error.code === 'HTTP_503')
 })

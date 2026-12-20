@@ -12,6 +12,8 @@ export const STRINGS = {
   blank: ['empty', '空'],
   loading: ['Loading\u2026', '加载中\u2026'],
   refused: ['This read is available only for DS Bot Classic sessions. Pick one above.', '该读取仅适用于 DS Bot Classic 会话，请在上方选择一个。'],
+  selectSession: ['Select a Classic session\u2026', '选择一个 Classic 会话\u2026'],
+  pickSession: ['Pick a Classic session above.', '请在上方选择一个 Classic 会话。'],
   noSessions: ['This host lists no Classic session.', '宿主没有列出任何 Classic 会话。'],
   retry: ['Retry', '重试'],
   steps: ['Model steps', '模型步骤'],
