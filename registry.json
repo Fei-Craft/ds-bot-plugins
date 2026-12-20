@@ -100,6 +100,35 @@
           "description": "DS Bot 侧边栏应用的图表底座：内置 rhp 运行时，在渲染进程的 CSP 下直接画图；提供可复用的图表套件，其他 UI 插件可通过 rhpCharts 服务调用；自带一个 Charts 预览页签。纯 UI 插件，不改动宿主。"
         }
       }
+    },
+    {
+      "id": "dsh:dsbot-starboard",
+      "name": "Starboard",
+      "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
+      "author": "HEKI111",
+      "version": "0.2.4",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "collaboration",
+        "dashboard",
+        "starboard"
+      ],
+      "homepage": "https://github.com/HEKI111/dsbot-starboard",
+      "repository": "https://github.com/HEKI111/dsbot-starboard",
+      "install": {
+        "packageName": "dsbot-starboard",
+        "spec": "dsbot-starboard@latest"
+      },
+      "locales": {
+        "zh": {
+          "name": "Starboard",
+          "description": "DS Bot 实时协作星图：展示活跃任务、私聊委派、等待关系和原生 Bot 形象。"
+        }
+      }
     }
   ]
 }
