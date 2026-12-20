@@ -30,10 +30,9 @@ export function apply(ctx) {
 
     React.useEffect(() => {
       let alive = true
-      import('./panel.js').then(
-        (module) => { if (alive) setPanel(() => module.createPanel(React, kit)) },
-        (error) => { if (alive) setFailure(String(error && error.message ? error.message : error)) },
-      )
+      import('./panel.js')
+        .then((module) => { if (alive) setPanel(() => module.createPanel(React, kit)) })
+        .catch((error) => { if (alive) setFailure(String(error && error.message ? error.message : error)) })
       return () => { alive = false }
     }, [])
 

@@ -99,6 +99,29 @@ export function readChartTheme(element) {
   return chartThemeFrom((token) => style.getPropertyValue(token).trim())
 }
 
+/** Whether two theme objects from `chartThemeFrom` have identical values. */
+export function sameTheme(a, b) {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    const va = a[key]
+    const vb = b[key]
+    if (key === 'series' && Array.isArray(va) && Array.isArray(vb)) {
+      if (va.length !== vb.length) return false
+      for (let i = 0; i < va.length; i += 1) {
+        if (va[i] !== vb[i]) return false
+      }
+      continue
+    }
+    if (va !== vb) return false
+  }
+  return true
+}
+
 /** Calls `listener` when the host's theme may have changed; returns what stops watching. */
 export function watchTheme(listener) {
   if (typeof document === 'undefined') return () => {}
@@ -137,9 +160,13 @@ export function mountChart(rhp, chart, element, props = {}) {
  * every other prop goes to the chart, except `className` and `style`, which go on the element the
  * chart is drawn into.
  */
-export function createChartHost(React) {
+export function createChartHost(React, deps = {}) {
   const { createElement, useEffect, useLayoutEffect, useRef, useState } = React
   const useBeforePaint = useLayoutEffect || useEffect
+  const load = deps.loadRhp ?? loadRhp
+  const mount = deps.mountChart ?? mountChart
+  const readTheme = deps.readChartTheme ?? readChartTheme
+  const observeTheme = deps.watchTheme ?? watchTheme
 
   return function ChartHost({ chart, className, style, ...props }) {
     const box = useRef(null)
@@ -147,27 +174,58 @@ export function createChartHost(React) {
     const latest = useRef(props)
     latest.current = props
     const [failure, setFailure] = useState(null)
+    const activeFailure = failure && Object.is(failure.chart, chart) ? failure.message : null
 
     useBeforePaint(() => {
       let alive = true
       let stopTheme = () => {}
-      loadRhp().then((rhp) => {
-        const element = box.current
-        if (!alive || !element) return
-        drawn.current = {
-          chart,
-          props: latest.current,
-          mounted: mountChart(rhp, chart, element, { ...latest.current, theme: readChartTheme(element) }),
+      let mounted = null
+      const teardown = () => {
+        stopTheme()
+        stopTheme = () => {}
+        if (mounted) {
+          const toDispose = mounted
+          mounted = null
+          if (drawn.current?.mounted === toDispose) drawn.current = null
+          toDispose.dispose()
         }
-        stopTheme = watchTheme(() => drawn.current?.mounted.set({ theme: readChartTheme(element) }))
-      }, (error) => {
-        if (alive) setFailure(String(error && error.message ? error.message : error))
-      })
+      }
+
+      setFailure(null)
+
+      Promise.resolve()
+        .then(load)
+        .then((rhp) => {
+          const element = box.current
+          if (!alive || !element) return
+          let theme = readTheme(element)
+          mounted = mount(rhp, chart, element, { ...latest.current, theme })
+          drawn.current = {
+            chart,
+            props: latest.current,
+            mounted,
+          }
+          stopTheme = observeTheme(() => {
+            if (!alive) return
+            const nextTheme = readTheme(element)
+            if (sameTheme(theme, nextTheme)) return
+            theme = nextTheme
+            drawn.current?.mounted.set({ theme })
+          })
+        })
+        .catch((error) => {
+          teardown()
+          if (alive) {
+            setFailure({
+              chart,
+              message: String(error && error.message ? error.message : error),
+            })
+          }
+        })
+
       return () => {
         alive = false
-        stopTheme()
-        drawn.current?.mounted.dispose()
-        drawn.current = null
+        teardown()
       }
     }, [chart])
 
@@ -179,7 +237,7 @@ export function createChartHost(React) {
       if (Object.keys(changed).length > 0) now.mounted.set(changed)
     })
 
-    if (failure) return createElement('div', { className: 'rhpc-note' }, `Chart failed to load: ${failure}`)
+    if (activeFailure) return createElement('div', { className: 'rhpc-note' }, `Chart failed to load: ${activeFailure}`)
     return createElement('div', { ref: box, className, style })
   }
 }
