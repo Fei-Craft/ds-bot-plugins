@@ -2,6 +2,35 @@
   "schemaVersion": 1,
   "plugins": [
     {
+      "id": "dsh:ds-bot-plugin-model-panel",
+      "name": "Model Panel",
+      "description": "Desktop sidebar panel for the models DS Bot serves: search and group every route's models by family, toggle the models a route keeps with one-level undo, and read token usage per model. Reads DS Bot's own api/bot route only, with no external network and no dependencies. Adapted from ocoomber's openrouter-model-manager (MIT).",
+      "author": "klarkxy",
+      "version": "0.1.0",
+      "category": "data",
+      "kind": "dsh",
+      "featured": true,
+      "tags": [
+        "ds-bot",
+        "dsh-plugin",
+        "sidebar",
+        "models",
+        "usage"
+      ],
+      "homepage": "https://github.com/Fei-Craft/ds-bot-plugins/tree/main/plugins/model-panel",
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-plugin-model-panel",
+        "spec": "github:Fei-Craft/ds-bot-plugins#f587346d7ad552320f6668fee54a0aba0c3d44bc&path:plugins/model-panel"
+      },
+      "locales": {
+        "zh": {
+          "name": "模型面板",
+          "description": "DS Bot 桌面端侧边栏的模型面板：按族分组浏览并搜索每条路由的模型，启停路由保留的模型并支持一级撤销，按模型查看 token 用量。只走 DS Bot 自身的 api/bot 通道，不访问外部网络，无第三方依赖。改编自 ocoomber 的 openrouter-model-manager（MIT）。"
+        }
+      }
+    },
+    {
       "id": "mcp:chrome-devtools-mcp",
       "name": "Chrome DevTools MCP",
       "description": "Chrome DevTools Protocol MCP server (chrome-devtools-mcp). Controls an external Chrome window outside DS Bot's sidebar.",
