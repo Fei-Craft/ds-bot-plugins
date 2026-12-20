@@ -6,7 +6,7 @@
   "category": "data",
   "kind": "dsh",
   "version": "0.1.0",
-  "featured": false,
+  "featured": true,
   "verified": false,
   "tags": [
     "charts",
