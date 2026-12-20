@@ -65,6 +65,7 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
   let nativeOff = null
   let disposed = false
   let plain = false
+  let mountToken = 0
 
   const startRunner = (policy) => {
     if (disposed) return null
@@ -86,7 +87,13 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
         return fiber
       },
     })
-    void runner.start?.()
+    try {
+      Promise.resolve(runner.start?.()).catch((error) => {
+        log('warn', `Artideck runner failed to start: ${error?.message ?? error}`)
+      })
+    } catch (error) {
+      log('warn', `Artideck runner failed to start: ${error?.message ?? error}`)
+    }
     return runner
   }
 
@@ -110,8 +117,12 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
         plain = false
         stopRunner()
       }
+      const token = ++mountToken
       startRunner(createDsBotPolicy({ host, injectInGroups: config.injectInGroups }))
-      const dispose = () => { stopRunner() }
+      const dispose = () => {
+        if (mountToken !== token) return
+        return stopRunner()
+      }
       host.onDispose?.(dispose)
       return { dispose }
     },
@@ -159,6 +170,7 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
 
   ctx.effect(() => () => {
     disposed = true
+    mountToken += 1
     try { nativeOff?.() } catch { /* ignore */ }
     nativeOff = null
     return stopRunner()

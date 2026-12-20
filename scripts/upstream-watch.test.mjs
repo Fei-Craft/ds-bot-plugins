@@ -33,3 +33,12 @@ test('upstream-watch: check uploads its log on failure but tolerates there being
   assert.doesNotMatch(check, /if-no-files-found:\s*error/)
   assert.match(check, /persist-credentials:\s*false/)
 })
+
+test('upstream-watch: report truncates check.log, escapes backtick fences, and uses --body-file', () => {
+  const report = jobBlock('report')
+  assert.match(report, /tail\s+-c\s+"\$max_bytes"/)
+  assert.match(report, /gsub\(\/```\/,/)
+  assert.match(report, /gh issue comment "\$number" --body-file "\$body_file"/)
+  assert.match(report, /gh issue create --title "\$title" --body-file "\$body_file"/)
+  assert.doesNotMatch(report, /--body\s+"\$body"/)
+})

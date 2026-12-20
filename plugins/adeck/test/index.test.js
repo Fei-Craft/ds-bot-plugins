@@ -201,3 +201,76 @@ test('dsBotPlugins arriving after plain mode stops the allow-all runner and moun
   descriptors[0].mount(groupHost)
   assert.equal(runners[1].policies.at(-1).allow({ id: 'g1' }), false)
 })
+
+test('mount dispose is guarded by mount token so an older mount cannot stop a newer mount runner', () => {
+  const descriptors = []
+  const ctx = fakeCtx({
+    service: { dsBotPlugins: { registerPlugin(desc) { descriptors.push(desc); return () => {} } } },
+  })
+  const { runners, createRunner } = fakeRunnerFactory()
+  apply(ctx, { cacheDir: '/tmp/adeck-index-token' }, { createRunner })
+
+  const host1Disposers = []
+  const host1 = { ...fakeHost(), onDispose: fn => host1Disposers.push(fn) }
+  const handle1 = descriptors[0].mount(host1)
+  assert.equal(runners.length, 1)
+
+  const host2Disposers = []
+  const host2 = { ...fakeHost(), onDispose: fn => host2Disposers.push(fn) }
+  const handle2 = descriptors[0].mount(host2)
+  assert.equal(runners.length, 1)
+
+  // Stale dispose from mount 1 (either handle.dispose or host1.onDispose) must be ignored.
+  handle1.dispose()
+  host1Disposers[0]()
+  assert.equal(runners[0].stopped, 0, 'older mount dispose must not stop newer mount runner')
+
+  // Current mount 2 dispose stops the runner.
+  handle2.dispose()
+  assert.equal(runners[0].stopped, 1)
+
+  // A third mount starts a fresh runner; re-invoking mount 2's host onDispose must not stop it.
+  const host3 = fakeHost()
+  descriptors[0].mount(host3)
+  assert.equal(runners.length, 2)
+  host2Disposers[0]()
+  assert.equal(runners[1].stopped, 0, 'stale mount 2 dispose must not stop mount 3 runner')
+})
+
+test('startRunner catches rejected or throwing runner.start() and logs a warning without unhandled rejection', async () => {
+  const warnings = []
+  const descriptors = []
+  const ctx = fakeCtx({
+    service: { dsBotPlugins: { registerPlugin(desc) { descriptors.push(desc); return () => {} } } },
+  })
+  ctx.logger.warn = (msg) => warnings.push(msg)
+
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    let mode = 'reject'
+    const createRunner = () => ({
+      start() {
+        if (mode === 'reject') return Promise.reject(new Error('cache boom'))
+        throw new Error('sync boom')
+      },
+      stop() {},
+      setPolicy() {},
+    })
+    apply(ctx, { cacheDir: '/tmp/adeck-index-reject' }, { createRunner })
+    const h1 = descriptors[0].mount(fakeHost())
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(unhandled.length, 0)
+    assert.ok(warnings.some(w => w.includes('cache boom')), warnings.join('\n'))
+
+    h1.dispose()
+    mode = 'throw'
+    descriptors[0].mount(fakeHost())
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(unhandled.length, 0)
+    assert.ok(warnings.some(w => w.includes('sync boom')), warnings.join('\n'))
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})

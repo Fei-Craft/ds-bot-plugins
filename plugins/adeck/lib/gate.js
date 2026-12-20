@@ -78,14 +78,17 @@ function wrapSkills(skills) {
 
 /**
  * Build the gated child context handed to the upstream bundle's `apply`.
- * It is a Proxy over the real cordis child context and overrides `on`,
- * `inject`, `plugin` and, in artifacts mode, `skills`; every other read
- * passes through untouched, so service resolution and callable services keep
- * their identity.
+ * It is a Proxy over the real cordis child context and overrides `on`, `once`,
+ * `get`, `inject`, `plugin`, child-context helpers (`extend`, `isolate`,
+ * `intercept`), and, in artifacts mode, `skills`; every other read passes
+ * through untouched, so service resolution and callable services keep their
+ * identity.
  *
  * `inject` and `plugin` hand the same gate to the contexts they create, in
  * every mode: upstream cannot escape the policy by registering its
- * `agent/pre-step` handler inside an injected callback or a nested plugin.
+ * `agent/pre-step` handler inside an injected callback, a single-argument
+ * `inject(deps)` child context, an object-spec `inject(deps, { apply })`, or
+ * a nested plugin, nor read an unwrapped `skills` service via `get('skills')`.
  */
 export function gateCtx(sub, policy, mode, gateOptions = {}) {
   const artifacts = mode === 'artifacts'
@@ -93,6 +96,14 @@ export function gateCtx(sub, policy, mode, gateOptions = {}) {
   // way for repeated `plugin()` calls of the same spec.
   const specs = gateOptions.specs ?? new WeakMap()
   const gateChild = child => (isObjectLike(child) ? gateCtx(child, policy, mode, { specs }) : child)
+
+  function gatePreStep(handler) {
+    return async (args, next) => {
+      if (!policy.allow(args?.agent)) return next()
+      const decision = await handler(args, next)
+      return artifacts ? stripBootstrap(decision) : decision
+    }
+  }
 
   function gateSpec(spec) {
     if (spec === null || (typeof spec !== 'function' && typeof spec !== 'object')) return spec
@@ -121,24 +132,47 @@ export function gateCtx(sub, policy, mode, gateOptions = {}) {
   return new Proxy(sub, {
     get(target, prop) {
       if (prop === 'on') {
-        return (event, handler, options) => {
-          if (event !== 'agent/pre-step' || typeof handler !== 'function') return target.on(event, handler, options)
-          const gated = async (args, next) => {
-            if (!policy.allow(args?.agent)) return next()
-            const decision = await handler(args, next)
-            return artifacts ? stripBootstrap(decision) : decision
+        return (event, handler, ...rest) => {
+          if (event !== 'agent/pre-step' || typeof handler !== 'function') {
+            return target.on(event, handler, ...rest)
           }
-          return target.on(event, gated, options)
+          return target.on(event, gatePreStep(handler), ...rest)
+        }
+      }
+      if (prop === 'once') {
+        const once = Reflect.get(target, prop, target)
+        if (typeof once !== 'function') return once
+        return (event, handler, ...rest) => {
+          if (event !== 'agent/pre-step' || typeof handler !== 'function') {
+            return once.call(target, event, handler, ...rest)
+          }
+          return once.call(target, event, gatePreStep(handler), ...rest)
+        }
+      }
+      if (prop === 'get') {
+        const get = Reflect.get(target, prop, target)
+        if (typeof get !== 'function') return get
+        return (key, ...rest) => {
+          const value = get.call(target, key, ...rest)
+          return artifacts && key === 'skills' ? wrapSkills(value) : value
         }
       }
       if (prop === 'inject') {
-        return (deps, callback, ...rest) => {
-          if (typeof callback !== 'function') return target.inject(deps, callback, ...rest)
-          return target.inject(deps, (child, ...args) => callback(gateChild(child), ...args), ...rest)
+        return (...args) => {
+          if (args.length <= 1 || args[1] === undefined) {
+            return gateChild(target.inject(...args))
+          }
+          const [deps, spec, ...rest] = args
+          return target.inject(deps, gateSpec(spec), ...rest)
         }
       }
       if (prop === 'plugin') {
         return (spec, ...rest) => target.plugin(gateSpec(spec), ...rest)
+      }
+      if (prop === 'extend' || prop === 'isolate' || prop === 'intercept') {
+        const derive = Reflect.get(target, prop, target)
+        if (typeof derive !== 'function') return derive
+        return (...args) => gateChild(derive.apply(target, args))
       }
       if (prop === 'skills' && artifacts) {
         return wrapSkills(Reflect.get(target, prop, target))

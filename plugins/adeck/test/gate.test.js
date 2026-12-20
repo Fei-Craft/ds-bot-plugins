@@ -389,3 +389,197 @@ test('artifacts mode: a missing or non-object skills service is returned untouch
     assert.equal(seen, value)
   }
 })
+
+test('artifacts mode: ctx.get("skills") returns the filtered skills wrapper while full mode and other keys pass through', async () => {
+  let registered
+  const rawSkills = {
+    registerProvider(factory) {
+      registered = factory
+      return () => {}
+    },
+  }
+  const services = new Map([['skills', rawSkills], ['other', { value: 7 }]])
+  const base = {
+    ...fakeSub().sub,
+    skills: rawSkills,
+    get(key) { return services.get(key) },
+  }
+
+  const artifactsGated = gateCtx(base, createAllowAllPolicy(), 'artifacts')
+  const viaGet = artifactsGated.get('skills')
+  assert.equal(viaGet, artifactsGated.skills, 'get("skills") and .skills share the same cached wrapper')
+  assert.deepEqual(artifactsGated.get('other'), { value: 7 })
+  viaGet.registerProvider(() => ({
+    name: 'adeck',
+    list: async () => [{ name: 'adeck-artifacts' }, { name: 'adeck-route' }, { name: 'adeck-interface-craft' }],
+    get: async candidate => ({ name: candidate.name }),
+  }))
+  const provider = registered({ signal: undefined, invalidate: () => {} })
+  assert.deepEqual((await provider.list()).map(s => s.name), ['adeck-artifacts', 'adeck-interface-craft'])
+  assert.equal(await provider.get({ name: 'adeck-route' }), undefined)
+  assert.equal((await provider.get({ name: 'adeck-artifacts' })).name, 'adeck-artifacts')
+
+  // Missing or non-object skills returned via get('skills') stays untouched.
+  for (const missing of [undefined, null, 'not-an-object']) {
+    services.set('skills', missing)
+    assert.equal(artifactsGated.get('skills'), missing)
+  }
+  services.set('skills', rawSkills)
+
+  // Full mode passes get('skills') through unfiltered.
+  const fullGated = gateCtx(base, createAllowAllPolicy(), 'full')
+  assert.equal(fullGated.get('skills'), rawSkills)
+})
+
+test('single-arg inject(deps) returns a gated child context in artifacts and full mode', async () => {
+  for (const mode of ['artifacts', 'full']) {
+    let registered
+    const rawSkills = {
+      registerProvider(factory) {
+        registered = factory
+        return () => {}
+      },
+    }
+    const child = fakeCtx()
+    child.ctx.skills = rawSkills
+    child.ctx.get = key => (key === 'skills' ? rawSkills : undefined)
+    const injectArgCounts = []
+    const root = {
+      ...fakeSub().sub,
+      inject(...args) {
+        injectArgCounts.push(args.length)
+        return child.ctx
+      },
+    }
+
+    const gated = gateCtx(root, { allow: agent => agent?.id === 'ok' }, mode)
+    const derived = gated.inject(['skills'])
+    assert.deepEqual(injectArgCounts, [1], 'single-arg inject must forward exact arity')
+
+    let upstreamCalled = false
+    derived.on('agent/pre-step', async (args, next) => {
+      upstreamCalled = true
+      const decision = await next()
+      return { ...decision, messages: [bootstrapMessage(), ...decision.messages] }
+    })
+
+    const entry = child.handlers.get('agent/pre-step')
+    assert.ok(entry, `${mode}: handler registered on single-arg inject child`)
+
+    // Denied session skips upstream handler.
+    await entry.handler({ agent: { id: 'denied' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+    assert.equal(upstreamCalled, false, `${mode}: denied session must not bypass gate via single-arg inject`)
+
+    // Allowed session strips bootstrap in artifacts mode and keeps it in full mode.
+    const allowed = await entry.handler({ agent: { id: 'ok' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+    assert.equal(upstreamCalled, true)
+    assert.deepEqual(
+      allowed.messages.map(m => m.source.kind),
+      mode === 'artifacts' ? ['plugin:other'] : ['plugin:adeck', 'plugin:other'],
+    )
+
+    // skills access (both direct and via get) is filtered in artifacts mode.
+    derived.get('skills').registerProvider(() => ({
+      name: 'adeck',
+      list: async () => [{ name: 'adeck-artifacts' }, { name: 'adeck-route' }],
+      get: async candidate => ({ name: candidate.name }),
+    }))
+    const provider = registered({ signal: undefined, invalidate: () => {} })
+    assert.deepEqual(
+      (await provider.list()).map(s => s.name),
+      mode === 'artifacts' ? ['adeck-artifacts'] : ['adeck-artifacts', 'adeck-route'],
+    )
+  }
+})
+
+test('object-spec inject(deps, { apply }) is wrapped by gateSpec in artifacts and full mode', async () => {
+  for (const mode of ['artifacts', 'full']) {
+    let registered
+    const rawSkills = {
+      registerProvider(factory) {
+        registered = factory
+        return () => {}
+      },
+    }
+    const child = fakeCtx()
+    child.ctx.skills = rawSkills
+    child.ctx.get = key => (key === 'skills' ? rawSkills : undefined)
+    let seenSpec
+    const root = {
+      ...fakeSub().sub,
+      inject(deps, spec) {
+        seenSpec = spec
+        if (spec && typeof spec.apply === 'function') spec.apply(child.ctx, { flag: true })
+        return { dispose: () => {} }
+      },
+    }
+
+    const gated = gateCtx(root, { allow: agent => agent?.id === 'ok' }, mode)
+    let upstreamCalled = false
+    let receivedConfig
+    gated.inject(['skills'], {
+      name: 'object-injected',
+      apply(subChild, cfg) {
+        receivedConfig = cfg
+        subChild.on('agent/pre-step', async (args, next) => {
+          upstreamCalled = true
+          const decision = await next()
+          return { ...decision, messages: [bootstrapMessage(), ...decision.messages] }
+        })
+        subChild.skills.registerProvider(() => ({
+          name: 'adeck',
+          list: async () => [{ name: 'adeck-artifacts' }, { name: 'adeck-route' }],
+          get: async candidate => ({ name: candidate.name }),
+        }))
+      },
+    })
+
+    assert.equal(seenSpec.name, 'object-injected')
+    assert.deepEqual(receivedConfig, { flag: true })
+    const entry = child.handlers.get('agent/pre-step')
+    assert.ok(entry, `${mode}: handler registered via object-spec inject`)
+
+    await entry.handler({ agent: { id: 'denied' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+    assert.equal(upstreamCalled, false, `${mode}: denied session must not bypass gate via object-spec inject`)
+
+    const allowed = await entry.handler({ agent: { id: 'ok' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+    assert.equal(upstreamCalled, true)
+    assert.deepEqual(
+      allowed.messages.map(m => m.source.kind),
+      mode === 'artifacts' ? ['plugin:other'] : ['plugin:adeck', 'plugin:other'],
+    )
+
+    const provider = registered({ signal: undefined, invalidate: () => {} })
+    assert.deepEqual(
+      (await provider.list()).map(s => s.name),
+      mode === 'artifacts' ? ['adeck-artifacts'] : ['adeck-artifacts', 'adeck-route'],
+    )
+  }
+})
+
+test('once and derived contexts (extend/isolate/intercept) stay gated', async () => {
+  const child = fakeCtx()
+  let onceEntry
+  child.ctx.once = (event, handler, options) => {
+    onceEntry = { event, handler, options }
+    return () => {}
+  }
+  const root = {
+    ...fakeSub().sub,
+    extend: () => child.ctx,
+    isolate: () => child.ctx,
+    intercept: () => child.ctx,
+  }
+  const gated = gateCtx(root, { allow: () => false }, 'artifacts')
+  let upstreamCalled = false
+  for (const derived of [gated.extend({}), gated.isolate('skills'), gated.intercept('logger', {})]) {
+    derived.once('agent/pre-step', async () => {
+      upstreamCalled = true
+      return { messages: [bootstrapMessage()] }
+    })
+    assert.equal(onceEntry.event, 'agent/pre-step')
+    const decision = await onceEntry.handler({ agent: { id: 'denied' } }, () => Promise.resolve({ messages: [plainMessage()] }))
+    assert.equal(upstreamCalled, false)
+    assert.deepEqual(decision.messages.map(m => m.source.kind), ['plugin:other'])
+  }
+})

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const REPO = 'https://github.com/Innei/artideck.git'
@@ -16,6 +16,7 @@ const DEFAULT_TIMEOUT_MS = 120_000
 const LEFTOVER_TMP_MAX_AGE_MS = DEFAULT_TIMEOUT_MS * 2
 const DEFAULT_CHECK_HOURS = 24
 const GIT_CONFIG_RE = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/
+const RENAME_COLLISION_CODES = new Set(['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EISDIR', 'ENOTDIR'])
 
 export function defaultCacheDir(env = process.env) {
   const base = env.XDG_CACHE_HOME || join(homedir(), '.cache')
@@ -88,7 +89,7 @@ function parseSemver(version) {
 
 /** List upstream tags and return the latest stable `vX.Y.Z`. */
 export async function latestTag(run, options = {}) {
-  const result = await runGit(run, ['ls-remote', '--tags', '--refs', REPO], options)
+  const result = await runGit(run, ['ls-remote', '--tags', '--refs', '--', REPO], options)
   if (result.code !== 0) throw new Error(`git ls-remote failed: ${tail(result.stderr || result.error)}`)
   const tag = pickLatestTag(result.stdout)
   if (!tag) throw new Error('no stable vX.Y.Z tag found upstream')
@@ -192,7 +193,7 @@ async function pruneVersions(versionsDir, keep) {
 
 export function createUpstream(options = {}) {
   const run = options.run ?? execRun
-  const cacheDir = options.cacheDir ?? defaultCacheDir(options.env)
+  const cacheDir = resolve(options.cacheDir ?? defaultCacheDir(options.env))
   const versionsDir = join(cacheDir, 'versions')
   const stateFile = join(cacheDir, 'state.json')
   const checkIntervalHours = options.checkIntervalHours ?? DEFAULT_CHECK_HOURS
@@ -221,19 +222,16 @@ export function createUpstream(options = {}) {
    * Returns `{ ok, dir, module, skills }` or `{ ok: false, reason }`.
    */
   async function ensureVersion(version, runOptions = {}) {
+    let tmp = null
     try {
       parseSemver(version)
-    } catch (error) {
-      return { ok: false, reason: error.message }
-    }
-    const existing = await cachedVersion(version)
-    if (existing.ok) return existing
-    const tmp = join(cacheDir, `tmp-${randomUUID()}`)
-    await mkdir(cacheDir, { recursive: true })
-    await removeLeftoverTmp()
-    try {
+      const existing = await cachedVersion(version)
+      if (existing.ok) return existing
+      await mkdir(cacheDir, { recursive: true })
+      await removeLeftoverTmp()
+      tmp = join(cacheDir, `tmp-${randomUUID()}`)
       const clone = await runGit(run, [
-        'clone', '--depth', '1', '--branch', `v${version}`, '--filter=blob:none', '--sparse', '--no-tags', REPO, tmp,
+        'clone', '--depth', '1', '--branch', `v${version}`, '--filter=blob:none', '--sparse', '--no-tags', '--', REPO, tmp,
       ], runOptions)
       if (clone.code !== 0) throw new Error(`git clone failed: ${tail(clone.stderr || clone.error)}`)
       const sparse = await runGit(run, ['-C', tmp, 'sparse-checkout', 'set', '.dsh', 'skills'], runOptions)
@@ -241,6 +239,10 @@ export function createUpstream(options = {}) {
       await removeTree(join(tmp, '.git'))
       const staged = await contractCheck(tmp, version)
       if (!staged.ok) throw new Error(staged.reason)
+      // Write `.ok` inside `tmp` before publishing so the version directory is
+      // complete the instant `rename(tmp, dir)` makes it visible to concurrent
+      // runners or processes sharing this cache.
+      await writeFile(join(tmp, '.ok'), `${version}\n`)
       const dir = versionDir(version)
       await mkdir(versionsDir, { recursive: true })
       // Another runner, or another process on the same cache, may have finished
@@ -248,10 +250,45 @@ export function createUpstream(options = {}) {
       const raced = await cachedVersion(version)
       if (raced.ok) {
         await removeTree(tmp).catch(() => {})
+        tmp = null
         return raced
       }
-      await removeTree(dir)
-      await rename(tmp, dir)
+      try {
+        await rename(tmp, dir)
+        tmp = null
+      } catch (error) {
+        if (!RENAME_COLLISION_CODES.has(error?.code)) throw error
+        const winner = await cachedVersion(version)
+        if (winner.ok) {
+          await removeTree(tmp).catch(() => {})
+          tmp = null
+          return winner
+        }
+        // Existing `dir` is incomplete or corrupt: move it aside and retry once.
+        const stale = join(cacheDir, `tmp-stale-${randomUUID()}`)
+        try {
+          await rename(dir, stale)
+          await removeTree(stale).catch(() => {})
+        } catch (moveError) {
+          if (moveError?.code !== 'ENOENT') {
+            await removeTree(dir).catch(() => {})
+          }
+        }
+        try {
+          await rename(tmp, dir)
+          tmp = null
+        } catch (retryError) {
+          if (RENAME_COLLISION_CODES.has(retryError?.code)) {
+            const retryWinner = await cachedVersion(version)
+            if (retryWinner.ok) {
+              await removeTree(tmp).catch(() => {})
+              tmp = null
+              return retryWinner
+            }
+          }
+          throw retryError
+        }
+      }
       // The staged check imported the module under the temp path, and upstream
       // resolves its repo root from `import.meta.url`. The module handed to the
       // runner must be the one imported from the final directory.
@@ -260,10 +297,9 @@ export function createUpstream(options = {}) {
         await removeTree(dir).catch(() => {})
         throw new Error(`final contract check failed: ${checked.reason}`)
       }
-      await writeFile(markerPath(version), `${version}\n`)
       return checked
     } catch (error) {
-      await removeTree(tmp).catch(() => {})
+      if (tmp) await removeTree(tmp).catch(() => {})
       return { ok: false, reason: error?.message ?? String(error) }
     }
   }
@@ -448,42 +484,48 @@ export function createRunner({
 
   async function start() {
     if (live || disposed) return
-    await upstream.removeLeftoverTmp()
-    if (disposed) return
-    if (pinned) {
-      const ensured = await upstream.ensureVersion(version, { signal })
+    try {
+      await upstream.removeLeftoverTmp()
       if (disposed) return
-      if (!ensured.ok) {
-        log('warn', `Artideck ${version} unavailable: ${ensured.reason}`)
-        await recordState({ lastFailure: ensured.reason })
-        return
-      }
-      const swapped = await swap(version, ensured.module)
-      if (disposed || !swapped) return
-      await recordState({ current: version, lastCheck: Date.now(), lastFailure: undefined })
-      if (disposed) return
-      log('info', `Artideck ${version} activated (${ensured.skills} skills)`)
-      return
-    }
-    const state = await upstream.readState()
-    if (disposed) return
-    if (typeof state.current === 'string') {
-      const cached = await upstream.activateCached(state.current)
-      if (disposed) return
-      if (cached.ok) {
-        const swapped = await swap(state.current, cached.module)
-        if (disposed || !swapped) return
-        log('info', `Artideck ${state.current} activated from cache (${cached.skills} skills)`)
-        const stale = !state.lastCheck || Date.now() - state.lastCheck > intervalMs
+      if (pinned) {
+        const ensured = await upstream.ensureVersion(version, { signal })
         if (disposed) return
-        if (stale) void checkForUpdate()
-        armTimer()
+        if (!ensured.ok) {
+          log('warn', `Artideck ${version} unavailable: ${ensured.reason}`)
+          await recordState({ lastFailure: ensured.reason })
+          return
+        }
+        const swapped = await swap(version, ensured.module)
+        if (disposed || !swapped) return
+        await recordState({ current: version, lastCheck: Date.now(), lastFailure: undefined })
+        if (disposed) return
+        log('info', `Artideck ${version} activated (${ensured.skills} skills)`)
         return
       }
-      log('warn', `cached Artideck ${state.current} is unusable: ${cached.reason}`)
+      const state = await upstream.readState()
+      if (disposed) return
+      if (typeof state.current === 'string') {
+        const cached = await upstream.activateCached(state.current)
+        if (disposed) return
+        if (cached.ok) {
+          const swapped = await swap(state.current, cached.module)
+          if (disposed || !swapped) return
+          log('info', `Artideck ${state.current} activated from cache (${cached.skills} skills)`)
+          const stale = !state.lastCheck || Date.now() - state.lastCheck > intervalMs
+          if (disposed) return
+          if (stale) void checkForUpdate()
+          armTimer()
+          return
+        }
+        log('warn', `cached Artideck ${state.current} is unusable: ${cached.reason}`)
+      }
+      void fetchInitial()
+      armTimer()
+    } catch (error) {
+      if (disposed) return
+      log('warn', `Artideck start failed: ${error?.message ?? error}`)
+      await recordState({ lastFailure: error?.message ?? String(error) })
     }
-    void fetchInitial()
-    armTimer()
   }
 
   async function fetchInitial() {

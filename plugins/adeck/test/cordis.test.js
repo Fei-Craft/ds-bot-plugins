@@ -29,6 +29,7 @@ test('real cordis: gated on/inject/effect dispose with the fork, and the gate fi
   const root = new Context()
 
   let registeredProvider
+  let viaGetProvider
   root.provide('skills', {
     registerProvider(factory) {
       registeredProvider = factory
@@ -41,6 +42,14 @@ test('real cordis: gated on/inject/effect dispose with the fork, and the gate fi
   const policy = { allow: (agent) => agent?.id === 'allowed' }
   const module = {
     apply(gated) {
+      const skillsViaGet = gated.get('skills')
+      assert.ok(skillsViaGet)
+      skillsViaGet.registerProvider(() => ({
+        name: 'adeck-via-get',
+        list: async () => [{ name: 'adeck-artifacts' }, { name: 'adeck-route' }],
+        get: async (candidate) => ({ name: candidate.name }),
+      }))
+      viaGetProvider = registeredProvider
       gated.on('agent/pre-step', async (args, next) => {
         events.push(`upstream:${args.agent?.id}`)
         const decision = await next()
@@ -61,6 +70,11 @@ test('real cordis: gated on/inject/effect dispose with the fork, and the gate fi
   await fiber.await()
   assert.equal(fiber.state, 2)
   assert.equal(typeof registeredProvider, 'function')
+  assert.equal(typeof viaGetProvider, 'function')
+
+  const getProvider = viaGetProvider({ signal: undefined, invalidate: () => {} })
+  assert.deepEqual((await getProvider.list()).map(s => s.name), ['adeck-artifacts'])
+  assert.equal(await getProvider.get({ name: 'adeck-route' }), undefined)
 
   const provider = registeredProvider({ signal: undefined, invalidate: () => {} })
   const listed = await provider.list()

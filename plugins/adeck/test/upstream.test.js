@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { cp, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import {
   contractCheck,
@@ -12,10 +12,11 @@ import {
   latestTag,
   latestVersion,
   pickLatestTag,
+  REPO,
 } from '../lib/upstream.js'
 
 async function makeTemp(prefix) {
-  return mkdtemp(join(tmpdir(), prefix))
+  return realpath(await mkdtemp(join(tmpdir(), prefix)))
 }
 
 async function cleanTemp(dir) {
@@ -683,6 +684,131 @@ test('runner: stop during a pinned fetch does not activate or record state', asy
     assert.equal(activations.length, 0)
     assert.deepEqual(await runner.upstream.readState(), {})
     assert.deepEqual(getState(), {})
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion passes -- before REPO and tmp in git clone and resolves cacheDir', async () => {
+  const root = await makeTemp('adeck-clone-args-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0' })
+    const fetch = fixtureFetcher({ '1.160.0': join(fixturesRoot, '1.160.0') })
+    const cloneCalls = []
+    const upstream = createUpstream({
+      cacheDir: join(root, 'nested', '..', 'cache'),
+      run: async (command, args, options) => {
+        if (command === 'git' && args[0] === 'clone') cloneCalls.push(args)
+        return fetch(command, args, options)
+      },
+    })
+    assert.equal(upstream.cacheDir, resolve(root, 'cache'))
+    const result = await upstream.ensureVersion('1.160.0')
+    assert.equal(result.ok, true)
+    assert.equal(cloneCalls.length, 1)
+    const sep = cloneCalls[0].indexOf('--')
+    assert.notEqual(sep, -1, 'git clone must include -- before positional arguments')
+    assert.equal(cloneCalls[0][sep + 1], REPO)
+    assert.ok(cloneCalls[0][sep + 2].startsWith(upstream.cacheDir))
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion and pinned runner.start handle an unwritable cacheDir without rejecting', async () => {
+  const root = await makeTemp('adeck-unwritable-')
+  try {
+    // Placing a regular file at cacheDir causes mkdir(cacheDir, { recursive: true }) to fail with EEXIST.
+    const blockedCacheDir = join(root, 'cache-as-file')
+    await writeFile(blockedCacheDir, 'not a directory')
+
+    const upstream = createUpstream({
+      cacheDir: blockedCacheDir,
+      run: async () => { throw new Error('git must not run when cacheDir cannot be created') },
+    })
+    const ensured = await upstream.ensureVersion('1.160.0')
+    assert.equal(ensured.ok, false)
+    assert.match(ensured.reason, /EEXIST|ENOTDIR|file already exists/i)
+
+    const { runner, activations, logs } = runnerHarness({
+      version: '1.160.0',
+      cacheDir: blockedCacheDir,
+      run: async () => { throw new Error('git must not run when cacheDir cannot be created') },
+    })
+    await assert.doesNotReject(() => runner.start())
+    assert.equal(activations.length, 0)
+    assert.equal(runner.isLive, false)
+    assert.ok(logs.some(line => line.includes('1.160.0 unavailable')), logs.join('\n'))
+    await runner.stop()
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion handles concurrent releases without ENOTEMPTY or deleting the active cache dir', async () => {
+  const root = await makeTemp('adeck-concurrent-publish-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0', skills: 3 })
+    const fetch = fixtureFetcher({ '1.160.0': join(fixturesRoot, '1.160.0') })
+    const cacheDir = join(root, 'cache')
+
+    // Hold both concurrent clones at a barrier so both race into publishing at the same instant.
+    let clonesArrived = 0
+    let releaseClones
+    const bothCloned = new Promise(resolve => { releaseClones = resolve })
+    const synchronizedRun = async (command, args, options) => {
+      const result = await fetch(command, args, options)
+      if (command === 'git' && args[0] === 'clone') {
+        clonesArrived += 1
+        if (clonesArrived === 2) releaseClones()
+        await bothCloned
+      }
+      return result
+    }
+
+    const u1 = createUpstream({ cacheDir, run: synchronizedRun })
+    const u2 = createUpstream({ cacheDir, run: synchronizedRun })
+    const [r1, r2] = await Promise.all([
+      u1.ensureVersion('1.160.0'),
+      u2.ensureVersion('1.160.0'),
+    ])
+    assert.equal(r1.ok, true, r1.reason)
+    assert.equal(r2.ok, true, r2.reason)
+    assert.equal(r1.dir, u1.versionDir('1.160.0'))
+    assert.equal(r2.dir, u2.versionDir('1.160.0'))
+    assert.equal(await readFile(join(u1.versionDir('1.160.0'), '.ok'), 'utf8'), '1.160.0\n')
+    const listed1 = await r1.module.createRyugiSkillProvider().list()
+    const listed2 = await r2.module.createRyugiSkillProvider().list()
+    assert.equal(listed1.length, 3)
+    assert.equal(listed2.length, 3)
+    assert.ok(listed1.every(s => s.path.startsWith(u1.versionDir('1.160.0'))))
+    assert.ok(listed2.every(s => s.path.startsWith(u2.versionDir('1.160.0'))))
+    const { readdirSync } = await import('node:fs')
+    assert.deepEqual(readdirSync(cacheDir).filter(name => name.startsWith('tmp-')), [])
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion replaces an incomplete non-empty version directory without failing on ENOTEMPTY', async () => {
+  const root = await makeTemp('adeck-corrupt-dir-')
+  try {
+    const fixturesRoot = join(root, 'fixtures')
+    await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0', skills: 2 })
+    const cacheDir = join(root, 'cache')
+    const upstream = createUpstream({ cacheDir, run: fixtureFetcher({ '1.160.0': join(fixturesRoot, '1.160.0') }) })
+
+    // Pre-populate a non-empty version directory missing `.ok`.
+    await mkdir(join(upstream.versionDir('1.160.0'), 'junk'), { recursive: true })
+    await writeFile(join(upstream.versionDir('1.160.0'), 'junk', 'broken.txt'), 'corrupt')
+
+    const result = await upstream.ensureVersion('1.160.0')
+    assert.equal(result.ok, true, result.reason)
+    assert.equal(result.skills, 2)
+    assert.equal(await readFile(join(upstream.versionDir('1.160.0'), '.ok'), 'utf8'), '1.160.0\n')
+    await assert.rejects(() => readFile(join(upstream.versionDir('1.160.0'), 'junk', 'broken.txt'), 'utf8'), /ENOENT/)
   } finally {
     await cleanTemp(root)
   }
