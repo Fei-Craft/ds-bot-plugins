@@ -432,3 +432,18 @@ test('undo refuses to overwrite when route revision advanced since the last save
   assert.match(textOf(tree), /r changed since the last change; nothing was undone\./)
   assert.throws(() => button(tree, 'Undo last change'), /no button/)
 })
+
+test('unavailable providers short-circuit the panel without rendering toolbar or duplicate empty state', async () => {
+  const host = createHost()
+  const { runtime } = panelOn(host)
+  await runtime.settle()
+  host.take('providers').resolve({ available: false })
+  const tree = await runtime.settle()
+
+  assert.match(textOf(tree), /This host cannot set up model providers\./)
+  assert.doesNotMatch(textOf(tree), /No model routes are set up\./)
+  assert.doesNotMatch(textOf(tree), /0 of 0 shown/)
+  assert.equal(findAll(tree, node => node.type === 'input').length, 0, 'no search toolbar when unavailable')
+  assert.equal(findAll(tree, node => node.props?.role === 'tab').length, 0, 'no tabs when unavailable')
+  assert.ok(button(tree, 'Refresh'), 'Refresh stays available to retry')
+})

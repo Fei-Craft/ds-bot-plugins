@@ -285,6 +285,14 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
         h('div', { className: 'dmp-empty', role: 'alert' }, snap.message),
         h('button', { type: 'button', className: 'dmp-btn', onClick: () => load() }, 'Retry'))
     }
+    if (snap.available === false) {
+      return h('div', { className: 'dmp-root' },
+        h('div', { className: 'dmp-head' },
+          h('h2', { className: 'dmp-title' }, 'Models'),
+          h('button', { type: 'button', className: 'dmp-btn', disabled: refreshing || busy !== '', onClick: () => load() }, refreshing ? 'Refreshing…' : 'Refresh')),
+        status === null ? null : h('div', { className: 'dmp-status', 'data-tone': status.tone, role: status.tone === 'error' ? 'alert' : 'status' }, status.text),
+        h('div', { className: 'dmp-empty' }, 'This host cannot set up model providers.'))
+    }
 
     return h('div', { className: 'dmp-root' },
       h('div', { className: 'dmp-head' },
@@ -293,10 +301,8 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
           h('button', { type: 'button', role: 'tab', className: 'dmp-btn dmp-tab', 'aria-selected': tab === 'models', onClick: () => setTab('models') }, 'Models'),
           h('button', { type: 'button', role: 'tab', className: 'dmp-btn dmp-tab', 'aria-selected': tab === 'usage', onClick: () => setTab('usage') }, 'Usage')),
         h('button', { type: 'button', className: 'dmp-btn', disabled: refreshing || busy !== '', onClick: () => load() }, refreshing ? 'Refreshing…' : 'Refresh')),
-      snap.available === false
-        ? h('div', { className: 'dmp-empty' }, 'This host cannot set up model providers.')
-        : h('div', { className: 'dmp-summary' },
-          `${plural(routes.length, 'route')} · ${plural(modelCount, 'model')}${defaultRef === '' ? '' : ` · default ${defaultRef}`}`),
+      h('div', { className: 'dmp-summary' },
+        `${plural(routes.length, 'route')} · ${plural(modelCount, 'model')}${defaultRef === '' ? '' : ` · default ${defaultRef}`}`),
       status === null ? null : h('div', { className: 'dmp-status', 'data-tone': status.tone, role: status.tone === 'error' ? 'alert' : 'status' }, status.text),
       tab === 'usage' ? renderUsage() : h(Fragment, null,
         h('div', { className: 'dmp-tool' },
