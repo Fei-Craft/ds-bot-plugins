@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const MANIFESTS_DIR = join(ROOT, 'manifests')
-const SPEC_RE = /^github:Fei-Craft\/ds-bot-plugins#([0-9a-f]{40})&path:(.+)$/
+const SPEC_RE = /^(?:github:Fei-Craft\/ds-bot-plugins|git\+https:\/\/github\.com\/Fei-Craft\/ds-bot-plugins(?:\.git)?)#([0-9a-f]{40})&path:(.+)$/
 const WRITE = process.argv.includes('--write')
 
 function git(args) {
@@ -40,7 +40,13 @@ for (const name of readdirSync(MANIFESTS_DIR).filter(n => n.endsWith('.json')).s
   if (typeof spec !== 'string') continue
   const match = spec.match(SPEC_RE)
   if (!match) continue
-  const [, sha, path] = match
+  const [, sha, rawPath] = match
+  const path = rawPath.replace(/^\/+/, '')
+  if (!path) {
+    console.error(`${name}: empty subpath in install.spec "${spec}"`)
+    failed = true
+    continue
+  }
   const last = git(['log', '-1', '--format=%H', '--', path])
   if (!last.ok || !last.out) {
     console.error(`${name}: cannot resolve a commit for path "${path}": ${last.out || 'no commits touch it'}`)
@@ -49,7 +55,7 @@ for (const name of readdirSync(MANIFESTS_DIR).filter(n => n.endsWith('.json')).s
   }
   if (WRITE) {
     if (last.out === sha) continue
-    doc.install.spec = spec.replace(sha, last.out)
+    doc.install.spec = spec.replace(`#${sha}&`, `#${last.out}&`)
     writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`)
     console.log(`${name}: pinned to ${last.out} (${path})`)
     continue

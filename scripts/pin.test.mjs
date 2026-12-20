@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -14,10 +14,10 @@ function git(cwd, args) {
 }
 
 /** Run the copy of `pin.mjs` inside `root`, so the script resolves that repository. */
-function runPin(root) {
+function runPin(root, args = []) {
   const script = join(root, 'scripts', 'pin.mjs')
   try {
-    return { code: 0, out: execFileSync(process.execPath, [script], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }
+    return { code: 0, out: execFileSync(process.execPath, [script, ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }
   } catch (error) {
     return { code: error.status ?? 1, out: `${error.stdout ?? ''}${error.stderr ?? ''}` }
   }
@@ -46,7 +46,7 @@ async function commit(root, file, content, message) {
   return git(root, ['rev-parse', 'HEAD'])
 }
 
-async function writeManifest(root, sha) {
+async function writeManifest(root, sha, spec = `github:Fei-Craft/ds-bot-plugins#${sha}&path:plugins/demo`) {
   await writeFile(
     join(root, 'manifests', 'demo.json'),
     `${JSON.stringify({
@@ -57,7 +57,7 @@ async function writeManifest(root, sha) {
       kind: 'dsh',
       install: {
         packageName: 'demo',
-        spec: `github:Fei-Craft/ds-bot-plugins#${sha}&path:plugins/demo`,
+        spec,
       },
     }, null, 2)}\n`,
   )
@@ -107,6 +107,42 @@ test('pin: a commit that changed the plugin path since the pin fails', async () 
     const result = runPin(root)
     assert.equal(result.code, 1, result.out)
     assert.match(result.out, /changed since/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('pin: supports git+https:// specs (with or without .git) and leading slash subpaths', async () => {
+  const root = await makeRepo()
+  try {
+    const sha1 = await commit(root, 'plugins/demo/index.js', 'export const name = "demo"\n', 'feat: demo')
+    await commit(root, 'README.md', 'readme\n', 'docs: readme')
+
+    const specs = [
+      `github:Fei-Craft/ds-bot-plugins#${sha1}&path:/plugins/demo`,
+      `git+https://github.com/Fei-Craft/ds-bot-plugins#${sha1}&path:plugins/demo`,
+      `git+https://github.com/Fei-Craft/ds-bot-plugins.git#${sha1}&path:/plugins/demo`,
+    ]
+    for (const spec of specs) {
+      await writeManifest(root, sha1, spec)
+      const ok = runPin(root)
+      assert.equal(ok.code, 0, `${spec}: ${ok.out}`)
+      assert.match(ok.out, /is current for plugins\/demo/)
+    }
+
+    // After modifying plugins/demo, stale git+https:// spec with leading `/` fails check and updates cleanly with --write.
+    const sha2 = await commit(root, 'plugins/demo/index.js', 'export const name = "demo2"\n', 'fix: demo')
+    await writeManifest(root, sha1, `git+https://github.com/Fei-Craft/ds-bot-plugins.git#${sha1}&path:/plugins/demo`)
+    const stale = runPin(root)
+    assert.equal(stale.code, 1, stale.out)
+    assert.match(stale.out, /changed since/)
+
+    const written = runPin(root, ['--write'])
+    assert.equal(written.code, 0, written.out)
+    const updated = JSON.parse(await readFile(join(root, 'manifests', 'demo.json'), 'utf8'))
+    assert.equal(updated.install.spec, `git+https://github.com/Fei-Craft/ds-bot-plugins.git#${sha2}&path:/plugins/demo`)
+    const rechecked = runPin(root)
+    assert.equal(rechecked.code, 0, rechecked.out)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

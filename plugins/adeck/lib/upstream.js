@@ -189,8 +189,22 @@ async function readState(file) {
 }
 
 async function writeState(file, state) {
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, `${JSON.stringify(state, null, 2)}\n`)
+  const dir = dirname(file)
+  await mkdir(dir, { recursive: true })
+  const tmp = join(dir, `.state.${process.pid}.${randomUUID()}.tmp`)
+  try {
+    await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`)
+    try {
+      await rename(tmp, file)
+    } catch (error) {
+      if (error?.code !== 'EPERM' && error?.code !== 'EACCES' && error?.code !== 'EEXIST') throw error
+      await rm(file, { force: true }).catch(() => {})
+      await rename(tmp, file)
+    }
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 async function readMarker(marker) {

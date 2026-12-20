@@ -924,3 +924,24 @@ test('runner clamps checkIntervalHours above 32-bit setInterval max and does not
     await cleanTemp(root)
   }
 })
+
+test('saveState writes state.json atomically and leaves no temporary files behind', async () => {
+  const root = await makeTemp('adeck-atomic-state-')
+  try {
+    const cacheDir = join(root, 'cache')
+    const upstream = createUpstream({ cacheDir })
+    await upstream.saveState({ current: '1.160.0', lastCheck: 1000 })
+    await Promise.all([
+      upstream.saveState({ current: '1.161.0', lastCheck: 2000 }),
+      upstream.saveState({ current: '1.161.0', lastCheck: 2001 }),
+    ])
+    const saved = await upstream.readState()
+    assert.equal(saved.current, '1.161.0')
+    assert.ok(saved.lastCheck === 2000 || saved.lastCheck === 2001)
+    const { readdirSync } = await import('node:fs')
+    const entries = readdirSync(cacheDir).sort()
+    assert.deepEqual(entries, ['state.json'])
+  } finally {
+    await cleanTemp(root)
+  }
+})
