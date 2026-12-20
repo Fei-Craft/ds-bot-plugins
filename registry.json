@@ -98,6 +98,35 @@
           "description": "侧边栏应用：读取 DS Bot Classic 会话的模型步骤，展示每一步录制的提示词、工具调用与结果、从日志得到的 token 用量与耗时，支持搜索、事件检查器与 Markdown 报告。改编自 avatasia 的 mmc-trajectory（MIT）。"
         }
       }
+    },
+    {
+      "id": "dsh:dsbot-starboard",
+      "name": "Starboard",
+      "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
+      "author": "HEKI111",
+      "version": "0.2.4",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "collaboration",
+        "dashboard",
+        "starboard"
+      ],
+      "homepage": "https://github.com/HEKI111/dsbot-starboard",
+      "repository": "https://github.com/HEKI111/dsbot-starboard",
+      "install": {
+        "packageName": "dsbot-starboard",
+        "spec": "dsbot-starboard@latest"
+      },
+      "locales": {
+        "zh": {
+          "name": "Starboard",
+          "description": "DS Bot 实时协作星图：展示活跃任务、私聊委派、等待关系和原生 Bot 形象。"
+        }
+      }
     }
   ]
 }
