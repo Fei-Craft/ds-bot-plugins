@@ -24,7 +24,8 @@ async function cleanTemp(dir) {
   await rm(dir, { recursive: true, force: true }).catch(() => {})
 }
 
-async function makeFixtureUpstream(root, { version = '1.160.0', name = 'dsh-plugin-adeck', skills = 2 } = {}) {
+async function makeFixtureUpstream(root, { version = '1.160.0', name = 'dsh-plugin-adeck', skills = 2, skillNames } = {}) {
+  const names = skillNames ?? Array.from({ length: skills }, (_, i) => (i === 0 ? 'artifacts' : `skill-${i}`))
   await mkdir(join(root, '.dsh'), { recursive: true })
   await writeFile(join(root, '.dsh', 'package.json'), JSON.stringify({ name, version }))
   // Mirrors upstream: the module resolves `skills/` from its own location.
@@ -34,7 +35,7 @@ async function makeFixtureUpstream(root, { version = '1.160.0', name = 'dsh-plug
     'import { fileURLToPath } from "node:url"',
     'const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..")',
     'const skillsRoot = resolve(repoRoot, "skills")',
-    `const expected = ${skills}`,
+    `const expected = ${names.length}`,
     'export function apply() {}',
     'export function createRyugiSkillProvider(rootDir = skillsRoot) {',
     '  return { name: "adeck", list: async () => {',
@@ -51,9 +52,9 @@ async function makeFixtureUpstream(root, { version = '1.160.0', name = 'dsh-plug
     '}',
     '',
   ].join('\n'))
-  for (let i = 0; i < skills; i++) {
-    await mkdir(join(root, 'skills', `skill-${i}`), { recursive: true })
-    await writeFile(join(root, 'skills', `skill-${i}`, 'SKILL.md'), '---\nname: skill\n---\nbody\n')
+  for (const skillName of names) {
+    await mkdir(join(root, 'skills', skillName), { recursive: true })
+    await writeFile(join(root, 'skills', skillName, 'SKILL.md'), '---\nname: skill\n---\nbody\n')
   }
 }
 
@@ -142,6 +143,10 @@ test('contractCheck accepts a valid fixture, rejects missing skills, wrong name,
     const wrongVersion = join(root, 'wrong-version')
     await makeFixtureUpstream(wrongVersion, { version: '9.9.9' })
     assert.match((await contractCheck(wrongVersion, '1.160.0')).reason, /unexpected version/)
+
+    const missingArtifacts = join(root, 'missing-artifacts')
+    await makeFixtureUpstream(missingArtifacts, { skillNames: ['route', 'verifying'] })
+    assert.match((await contractCheck(missingArtifacts, '1.160.0')).reason, /no expected artifacts skills/)
   } finally {
     await cleanTemp(root)
   }
@@ -231,7 +236,7 @@ test('ensureVersion returns a module whose default skills root is the final dire
     // The module upstream's `apply` would call must list its skills from the
     // final cache directory (the temp path no longer exists after the rename).
     const listed = await result.module.createRyugiSkillProvider().list()
-    assert.deepEqual(listed.map(s => s.name).sort(), ['adeck-skill-0', 'adeck-skill-1', 'adeck-skill-2'])
+    assert.deepEqual(listed.map(s => s.name).sort(), ['adeck-artifacts', 'adeck-skill-1', 'adeck-skill-2'])
     assert.ok(listed.every(s => s.path.startsWith(upstream.versionDir('1.160.0'))))
   } finally {
     await cleanTemp(root)

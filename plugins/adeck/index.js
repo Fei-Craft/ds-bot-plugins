@@ -44,15 +44,16 @@ function loggerOf(ctx) {
 }
 
 function normalizeConfig(config = {}) {
-  const rawVersion = typeof config.version === 'string' ? config.version.trim() : ''
+  const cfg = config && typeof config === 'object' ? config : {}
+  const rawVersion = typeof cfg.version === 'string' ? cfg.version.trim() : ''
   return {
-    mode: config.mode === 'full' ? 'full' : DEFAULT_MODE,
+    mode: cfg.mode === 'full' ? 'full' : DEFAULT_MODE,
     version: rawVersion ? rawVersion.replace(/^v(?=\d+\.\d+\.\d+$)/i, '') : DEFAULT_VERSION,
-    injectInGroups: config.injectInGroups === true,
-    checkIntervalHours: Number.isFinite(config.checkIntervalHours) && config.checkIntervalHours > 0
-      ? Math.min(config.checkIntervalHours, MAX_CHECK_INTERVAL_HOURS)
+    injectInGroups: cfg.injectInGroups === true,
+    checkIntervalHours: Number.isFinite(cfg.checkIntervalHours) && cfg.checkIntervalHours > 0
+      ? Math.min(cfg.checkIntervalHours, MAX_CHECK_INTERVAL_HOURS)
       : DEFAULT_CHECK_HOURS,
-    cacheDir: typeof config.cacheDir === 'string' && config.cacheDir.trim() ? config.cacheDir.trim() : defaultCacheDir(),
+    cacheDir: typeof cfg.cacheDir === 'string' && cfg.cacheDir.trim() ? cfg.cacheDir.trim() : defaultCacheDir(),
   }
 }
 
@@ -66,9 +67,23 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
   let disposed = false
   let plain = false
   let mountToken = 0
+  let pendingStop = Promise.resolve()
 
-  const startRunner = (policy) => {
-    if (disposed) return null
+  const waitForPendingStops = async (shouldAbort) => {
+    while (true) {
+      if (shouldAbort()) return false
+      const wait = pendingStop
+      await wait
+      if (shouldAbort()) return false
+      if (pendingStop === wait) return true
+    }
+  }
+
+  const startRunner = async (policy, expectedToken = null, { expectPlain = false } = {}) => {
+    const shouldAbort = () => disposed
+      || (expectedToken !== null && mountToken !== expectedToken)
+      || (expectPlain && (!plain || Boolean(nativeOff)))
+    if (!(await waitForPendingStops(shouldAbort))) return null
     if (runner) {
       runner.setPolicy(policy)
       return runner
@@ -98,10 +113,21 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
   }
 
   const stopRunner = () => {
-    if (!runner) return
+    if (!runner) return pendingStop
     const previous = runner
     runner = null
-    return previous.stop()
+    let stopResult
+    try {
+      stopResult = previous.stop?.()
+    } catch (error) {
+      log('warn', `Artideck runner failed to stop: ${error?.message ?? error}`)
+      return pendingStop
+    }
+    const done = Promise.resolve(stopResult).catch((error) => {
+      log('warn', `Artideck runner failed to stop: ${error?.message ?? error}`)
+    })
+    pendingStop = pendingStop.then(() => done)
+    return pendingStop
   }
 
   const nativeDescriptor = {
@@ -112,18 +138,20 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
     packageName: 'ds-bot-plugin-adeck',
     toolPrefixes: [],
     locales: LOCALES,
-    mount(host) {
+    async mount(host) {
+      const token = ++mountToken
       if (plain) {
         plain = false
         stopRunner()
       }
-      const token = ++mountToken
-      startRunner(createDsBotPolicy({ host, injectInGroups: config.injectInGroups }))
+      const policy = createDsBotPolicy({ host, injectInGroups: config.injectInGroups, log })
       const dispose = () => {
         if (mountToken !== token) return
+        mountToken += 1
         return stopRunner()
       }
       host.onDispose?.(dispose)
+      await startRunner(policy, token)
       return { dispose }
     },
   }
@@ -141,7 +169,8 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
     const service = serviceOf('dsBotPlugins')
     if (!service) return
     // A plain allow-all runner must not outlive the arrival of the DS Bot
-    // plugin host: the native mount restarts it with the DS Bot policy.
+    // plugin host: stop it here so `pendingStop` records its async disposal and
+    // the subsequent native `mount()` awaits full teardown before starting.
     if (plain) {
       plain = false
       stopRunner()
@@ -154,10 +183,15 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
   // mounts the native plugin, which starts the runner with the DS Bot policy.
   let appReadyHooked = false
   const startPlain = () => {
-    if (disposed || nativeOff || runner) return
+    if (disposed || nativeOff || runner || plain) return
     plain = true
-    startRunner(createAllowAllPolicy())
-    log('info', 'Artideck compat: DS Bot plugin host not found, running in plain DSH mode')
+    void startRunner(createAllowAllPolicy(), null, { expectPlain: true }).then((started) => {
+      if (started) {
+        log('info', 'Artideck compat: DS Bot plugin host not found, running in plain DSH mode')
+      }
+    }).catch((error) => {
+      log('warn', `Artideck plain DSH start failed: ${error?.message ?? error}`)
+    })
   }
   const hookAppReady = () => {
     if (disposed || nativeOff || appReadyHooked) return

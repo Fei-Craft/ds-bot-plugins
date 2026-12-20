@@ -5,6 +5,7 @@ import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/p
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { ARTIFACTS_SKILLS } from './gate.js'
 
 export const REPO = 'https://github.com/Innei/artideck.git'
 const TAG_RE = /^refs\/tags\/v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -162,6 +163,12 @@ export async function contractCheck(dir, version, { generation = reloadGeneratio
     return { ok: false, reason: `skills provider failed: ${error.message}` }
   }
   if (!Array.isArray(skills) || skills.length === 0) return { ok: false, reason: 'no skills found under skills/' }
+  if (!skills.some(skill => ARTIFACTS_SKILLS.has(skill?.name))) {
+    return {
+      ok: false,
+      reason: `no expected artifacts skills found under skills/ (wanted one of ${[...ARTIFACTS_SKILLS].join(', ')})`,
+    }
+  }
   let bootstrap
   try {
     bootstrap = module.getBootstrapContent('check')

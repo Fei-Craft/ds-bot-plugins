@@ -8,7 +8,7 @@
 // mode strips the bootstrap and keeps only the artifacts skills.
 const ADECK_SNAPSHOT_KIND = 'plugin:adeck'
 const ADECK_SNAPSHOT_FORM = 'snapshot'
-const ARTIFACTS_SKILLS = new Set(['adeck-artifacts', 'adeck-interface-craft'])
+export const ARTIFACTS_SKILLS = new Set(['adeck-artifacts', 'adeck-interface-craft'])
 
 function isBootstrapMessage(message) {
   const source = message?.source
@@ -196,30 +196,40 @@ export function activate(ctx, module, policy, mode) {
 }
 
 /**
- * DS Bot policy: deny group-chat sessions unless `injectInGroups`, and deny
- * sessions of Bots switched off for this plugin. Any lookup failure allows,
- * matching upstream's default behavior.
+ * DS Bot policy (fail-closed): only allow sessions owned by a known Bot that is
+ * not switched off for this plugin (and deny group-chat sessions unless
+ * `injectInGroups` is enabled). Non-Bot / unknown sessions and lookup errors
+ * are denied.
  */
-export function createDsBotPolicy({ host, injectInGroups }) {
+export function createDsBotPolicy({ host, injectInGroups, log } = {}) {
   return {
     allow(agent) {
       try {
         const sessionId = agent?.id ?? agent?.session?.header?.id
-        if (!sessionId) return true
-        const sc = host.resolveSessionContext?.(sessionId)
+        if (!sessionId) return false
+        const sc = host?.resolveSessionContext?.(sessionId)
         // A room's own session (room.id) resolves to no bot and no room through
         // resolveSessionContext; DS Bot identifies it with roomOf.
-        const room = host.rt?.roomOf?.(sessionId)
-        if ((sc?.roomId || room) && !injectInGroups) return false
-        const botId = sc?.botId
-        if (botId) {
-          const offFor = host.rt?.state?.plugins?.offFor
-          if (Array.isArray(offFor?.['ext:adeck']) && offFor['ext:adeck'].includes(botId)) return false
-          if (Array.isArray(offFor?.['dsh:ds-bot-plugin-adeck']) && offFor['dsh:ds-bot-plugin-adeck'].includes(botId)) return false
+        const room = host?.rt?.roomOf?.(sessionId)
+        const isGroup = Boolean(sc?.roomId || room)
+        if (isGroup && !injectInGroups) return false
+        const botId = typeof sc?.botId === 'string' && sc.botId.length > 0 ? sc.botId : null
+        if (!botId) {
+          // Only a verified group room session with explicit `injectInGroups`
+          // has no single botId; all other non-Bot / unknown sessions fail closed.
+          return Boolean(room && injectInGroups)
         }
+        const offFor = host?.rt?.state?.plugins?.offFor
+        if (Array.isArray(offFor?.['ext:adeck']) && offFor['ext:adeck'].includes(botId)) return false
+        if (Array.isArray(offFor?.['dsh:ds-bot-plugin-adeck']) && offFor['dsh:ds-bot-plugin-adeck'].includes(botId)) return false
         return true
-      } catch {
-        return true
+      } catch (error) {
+        try {
+          log?.('warn', `Artideck policy lookup failed: ${error?.message ?? error}`)
+        } catch {
+          // logging must never break policy evaluation
+        }
+        return false
       }
     },
   }

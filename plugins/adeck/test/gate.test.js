@@ -212,9 +212,10 @@ test('DS Bot policy: group sessions are denied by default and allowed with injec
   assert.equal(allowGroups.allow({ id: 'group-1' }), true)
 })
 
-test('DS Bot policy: a room session resolveSessionContext does not map is denied through roomOf', () => {
+test('DS Bot policy: a room session resolveSessionContext does not map is denied through roomOf, and unowned sessions fail closed', () => {
   const host = {
-    // A room's own session (DS Bot room.id) resolves to no bot and no room.
+    // A room's own session (DS Bot room.id) resolves to no bot and no room;
+    // a non-Bot / Classic / subagent session also has botId=null and no roomOf match.
     resolveSessionContext: (id) => ({ sessionId: id, botId: null, botName: null, roomId: null, roomName: null }),
     rt: {
       roomOf: (id) => (id === 'room-session' ? { id: 'room-session', name: 'AdeckProbe' } : undefined),
@@ -223,9 +224,10 @@ test('DS Bot policy: a room session resolveSessionContext does not map is denied
   }
   const deny = createDsBotPolicy({ host, injectInGroups: false })
   assert.equal(deny.allow({ id: 'room-session' }), false)
-  assert.equal(deny.allow({ id: 'plain-session' }), true)
+  assert.equal(deny.allow({ id: 'non-bot-session' }), false)
   const allowGroups = createDsBotPolicy({ host, injectInGroups: true })
   assert.equal(allowGroups.allow({ id: 'room-session' }), true)
+  assert.equal(allowGroups.allow({ id: 'non-bot-session' }), false)
 })
 
 test('DS Bot policy: a Bot switched off for ext:adeck or dsh:ds-bot-plugin-adeck is denied', () => {
@@ -240,17 +242,30 @@ test('DS Bot policy: a Bot switched off for ext:adeck or dsh:ds-bot-plugin-adeck
   assert.equal(createDsBotPolicy({ host, injectInGroups: false }).allow({ id: 's1' }), true)
 })
 
-test('DS Bot policy: resolveSessionContext errors allow, matching upstream defaults', () => {
+test('DS Bot policy: resolveSessionContext errors fail closed and log a warning', () => {
+  const logs = []
   const host = {
     resolveSessionContext: () => { throw new Error('boom') },
     rt: {},
   }
-  assert.equal(createDsBotPolicy({ host, injectInGroups: false }).allow({ id: 's1' }), true)
+  const policy = createDsBotPolicy({
+    host,
+    injectInGroups: false,
+    log: (level, message) => logs.push(`${level}: ${message}`),
+  })
+  assert.equal(policy.allow({ id: 's1' }), false)
+  assert.ok(logs.some(line => line.includes('warn:') && line.includes('boom')), logs.join('\n'))
 })
 
-test('DS Bot policy: an agent without a session id is allowed', () => {
-  const host = { resolveSessionContext: () => { throw new Error('should not be called') }, rt: {} }
-  assert.equal(createDsBotPolicy({ host, injectInGroups: false }).allow({}), true)
+test('DS Bot policy: an agent without a session id or with empty botId fails closed', () => {
+  const host = {
+    resolveSessionContext: (id) => ({ sessionId: id, botId: '', roomId: null }),
+    rt: {},
+  }
+  const policy = createDsBotPolicy({ host, injectInGroups: false })
+  assert.equal(policy.allow({}), false)
+  assert.equal(policy.allow(undefined), false)
+  assert.equal(policy.allow({ id: 'empty-bot' }), false)
 })
 
 test('activate registers a child fiber named adeck-upstream that applies the gated module', async () => {
