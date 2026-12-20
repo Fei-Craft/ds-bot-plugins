@@ -99,6 +99,35 @@
           "description": "DS Bot 桌面端侧边栏的模型面板：按族分组浏览并搜索每条路由的模型，启停路由保留的模型并支持一级撤销，按模型查看 token 用量。只走 DS Bot 自身的 api/bot 通道，不访问外部网络，无第三方依赖。改编自 ocoomber 的 openrouter-model-manager（MIT）。"
         }
       }
+    },
+    {
+      "id": "dsh:dsbot-starboard",
+      "name": "Starboard",
+      "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
+      "author": "HEKI111",
+      "version": "0.2.4",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "collaboration",
+        "dashboard",
+        "starboard"
+      ],
+      "homepage": "https://github.com/HEKI111/dsbot-starboard",
+      "repository": "https://github.com/HEKI111/dsbot-starboard",
+      "install": {
+        "packageName": "dsbot-starboard",
+        "spec": "dsbot-starboard@latest"
+      },
+      "locales": {
+        "zh": {
+          "name": "Starboard",
+          "description": "DS Bot 实时协作星图：展示活跃任务、私聊委派、等待关系和原生 Bot 形象。"
+        }
+      }
     }
   ]
 }
