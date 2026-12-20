@@ -1,0 +1,29 @@
+{
+  "id": "dsh:ds-bot-plugin-adeck",
+  "name": "Artideck (compat)",
+  "description": "Compat layer for Artideck: fetches the latest upstream Artideck release with Git on this machine, verifies it before loading, and follows upstream releases daily so approving this plugin does not pin upstream code. Bootstrap only applies to Bots with the plugin on; group chats are skipped. Needs Git and Node.js. Upstream is under the Artideck License 1.1.",
+  "author": "ds-bot-plugins",
+  "category": "dev",
+  "kind": "dsh",
+  "version": "0.1.0",
+  "featured": true,
+  "verified": false,
+  "tags": [
+    "artideck",
+    "artifacts",
+    "skills",
+    "compat"
+  ],
+  "homepage": "https://github.com/Innei/artideck",
+  "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+  "install": {
+    "packageName": "ds-bot-plugin-adeck",
+    "spec": "github:Fei-Craft/ds-bot-plugins#1bd2b0afeb70684a9d673a4784bc0964cccf71f8&path:plugins/adeck"
+  },
+  "locales": {
+    "zh": {
+      "name": "Artideck（兼容层）",
+      "description": "Artideck 兼容层：在本机用 Git 拉取上游 Artideck 最新发布并在加载前校验，每日跟随上游新版本，因此批准本插件并不会固定上游代码。仅对启用本插件的 Bot 生效，默认跳过群聊。需要 Git 与 Node.js。上游采用 Artideck License 1.1。"
+    }
+  }
+}

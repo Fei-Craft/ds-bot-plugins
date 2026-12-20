@@ -22,8 +22,20 @@ DS Bot's **Plugins** panel reads [`registry.json`](registry.json) from this repo
 - `schema/plugin.schema.json`: JSON Schema for manifest v1 (supports DS Bot v0.4.14 `execution`, `capabilities`, and `replaces` fields).
 - `schema/kill-list.schema.json`: JSON Schema for optional `kill-list.json` emergency revocation documents embedded into `registry.json`.
 - `scripts/build-registry.mjs`: Validator and deterministic `registry.json` generator.
+- `scripts/pin.mjs`: Pins each manifest's install spec to the commit that last touched its plugin directory, and checks that existing pins are still current (`npm run pin` rewrites them). PRs modifying self-hosted `plugins/*` packages must be merged with a regular merge commit (`--merge`, never squash or rebase) so pinned ancestor SHAs remain reachable on `main`.
+- `plugins/adeck/`: The `ds-bot-plugin-adeck` compat layer for [Artideck](https://github.com/Innei/artideck) (see below).
 - `templates/basic-bot-plugin/`: Starter template for a general Bot plugin using `defineBotPlugin`.
 - `templates/browser-provider-plugin/`: Starter template for a replaceable browser plugin using `defineBrowserProvider`.
+
+## Artideck (compat)
+
+`dsh:ds-bot-plugin-adeck` is a compatibility layer for the Artideck DSH plugin. It does not contain any Artideck files: on the user's machine it uses Git to fetch the latest upstream Artideck release (sparse checkout of `.dsh/` and `skills/`), verifies the bundle contract, and activates upstream's own DSH bundle, which drives upstream's CLI. It needs Git and Node.js.
+
+- Follows the latest upstream release daily. Pinning `version` to an exact `x.y.z` in the plugin config turns off update checks.
+- `mode: "artifacts"` (default) exposes only the artifacts skills and strips the route bootstrap; `mode: "full"` keeps upstream behavior.
+- The route bootstrap only applies to Bots that have the plugin enabled; group chats are skipped by default (`injectInGroups: true` includes them).
+- Upstream is under the Artideck License 1.1. This repository contains none of its files; the upstream `artideck` CLI is proprietary and is downloaded by upstream's own launcher.
+- Updates to upstream Artideck happen at runtime and do not need a plugin update. Updating the compat layer itself works through DSH's plugin manager Git update path (the install spec is pinned to a full commit, so it reports `update: 'git'`). DS Bot's plugin panel currently updates through npm versions and refuses Git installs, so there updating means remove and reinstall.
 
 ## Submitting a plugin
 

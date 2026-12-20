@@ -22,8 +22,20 @@ DS Bot 的 **插件面板（Plugins）** 默认拉取本仓库的 [`registry.jso
 - `schema/plugin.schema.json`：插件清单 v1 JSON Schema（已对齐 DS Bot v0.4.14 的 `execution`、`capabilities` 与 `replaces` 字段）。
 - `schema/kill-list.schema.json`：可选应急熔断清单 `kill-list.json` 的 JSON Schema（存在时自动校验并嵌入 `registry.json`）。
 - `scripts/build-registry.mjs`：零依赖校验与 `registry.json` 生成脚本。
+- `scripts/pin.mjs`：把每个清单的安装 spec 固定到最近一次改动其插件目录的提交，并检查已有 pin 是否仍为最新（`npm run pin` 负责重写）。改动仓库自托管 `plugins/*` 插件的 PR 必须使用常规 Merge Commit 合入（`--merge`，禁止 Squash 或 Rebase），以确保被锁定的祖先提交 SHA 在 `main` 上持续可达。
+- `plugins/adeck/`：[Artideck](https://github.com/Innei/artideck) 的 `ds-bot-plugin-adeck` 兼容层（见下）。
 - `templates/basic-bot-plugin/`：通用 Bot 插件模板（`defineBotPlugin`）。
 - `templates/browser-provider-plugin/`：可替换浏览器插件模板（`defineBrowserProvider`）。
+
+## Artideck（兼容层）
+
+`dsh:ds-bot-plugin-adeck` 是 Artideck DSH 插件的兼容层。本仓库不包含任何 Artideck 文件：它在用户机器上用 Git 拉取上游 Artideck 的最新发布（稀疏检出 `.dsh/` 与 `skills/`），校验 bundle 契约后激活上游自己的 DSH bundle，由其驱动上游自己的 CLI。需要 Git 与 Node.js。
+
+- 每日跟随上游最新发布；在插件配置里把 `version` 固定为具体的 `x.y.z` 可关闭更新检查。
+- `mode: "artifacts"`（默认）只暴露 artifacts 相关技能并去掉 route 引导；`mode: "full"` 保持上游行为。
+- route 引导只对启用本插件的 Bot 生效，默认跳过群聊（`injectInGroups: true` 可包含群聊）。
+- 上游采用 Artideck License 1.1；本仓库不包含其文件，上游 `artideck` CLI 为专有软件，由上游自己的启动器下载。
+- 上游 Artideck 的更新在运行时进行，不需要更新插件本身。兼容层自身的更新走 DSH 的插件管理器 Git 更新通道（安装 spec 固定到完整 commit，会报告 `update: 'git'`）。DS Bot 的插件面板目前按 npm 版本更新且不接受 Git 安装，因此在面板里更新意味着先移除再重新安装。
 
 ## 如何提交插件
 

@@ -1,0 +1,27 @@
+{
+  "name": "ds-bot-plugin-adeck",
+  "version": "0.1.0",
+  "description": "DS Bot compat layer for Artideck: fetches the latest upstream Artideck release with Git, verifies it, and activates its DSH bundle behind a per-Bot/group-chat gate.",
+  "type": "module",
+  "main": "index.js",
+  "license": "Apache-2.0",
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "keywords": [
+    "ds-bot",
+    "dsh",
+    "adeck",
+    "artideck"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

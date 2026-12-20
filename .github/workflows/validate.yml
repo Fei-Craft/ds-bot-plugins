@@ -10,10 +10,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: Validate plugin manifests and registry.json
         run: npm run validate
-      - name: Test registry validation scripts
-        run: node --test scripts/build-registry.test.mjs
+      - name: Test registry and plugin code
+        run: npm test
