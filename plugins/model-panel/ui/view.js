@@ -120,9 +120,9 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
       try {
         const body = { provider: route.id, patch: { models: plan.models } }
         if (route.revision !== undefined) body.revision = route.revision
-        await call('provider-save', body)
+        const saved = await call('provider-save', body)
         if (!alive.current) return
-        setUndo({ id: route.id, name: route.name, previous: route.explicit, wrote: plan.models })
+        setUndo({ id: route.id, name: route.name, previous: route.explicit, wrote: plan.models, revision: saved?.revision })
         setStatus({ tone: 'ok', text: `Saved ${route.name}: ${plural(plan.models.length, 'model')} kept.` })
         await load({ silent: true })
       } catch (error) {
@@ -141,7 +141,15 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
       try {
         const detail = await call('provider-detail', { provider: undo.id })
         const current = normalizeRoute({ id: undo.id, name: undo.name }, detail)
-        if (!sameModels(current.explicit, undo.wrote)) {
+        if (!current.editable) {
+          if (!alive.current) return
+          setUndo(null)
+          setStatus({ tone: 'error', text: REASONS[current.reason] ?? 'This route cannot be edited here.' })
+          await load({ silent: true })
+          return
+        }
+        const revisionChanged = undo.revision !== undefined && detail?.revision !== undefined && detail.revision !== undo.revision
+        if (revisionChanged || !sameModels(current.explicit, undo.wrote)) {
           if (!alive.current) return
           setUndo(null)
           setStatus({ tone: 'error', text: `${undo.name} changed since the last change; nothing was undone.` })
@@ -149,7 +157,8 @@ export function createModelPanel(React, { call, timeZone, now = () => Date.now()
           return
         }
         const body = { provider: undo.id, patch: { models: undo.previous } }
-        if (detail?.revision !== undefined) body.revision = detail.revision
+        const revision = undo.revision ?? detail?.revision
+        if (revision !== undefined) body.revision = revision
         await call('provider-save', body)
         if (!alive.current) return
         setUndo(null)

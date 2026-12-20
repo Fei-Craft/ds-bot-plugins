@@ -15,15 +15,23 @@ function timeZoneOf() {
 export function apply(ctx) {
   const React = ctx?.get?.('react')
   if (!React || typeof React.createElement !== 'function') return undefined
-  ctx.style(panelCss)
-  const Panel = createModelPanel(React, { call: createApi(), timeZone: timeZoneOf() })
-  const Icon = createModelsIcon(React)
-  return ctx.slots.inject(SLOT, () => ctx.slots.register({
-    name: SLOT,
-    key: KEY,
-    inject: sessionId => ({ sessionId }),
-    meta: { label: 'Models', icon: Icon, width: { min: 320, initial: 400, max: 560 } },
-  }, Panel))
+  const stopStyle = ctx.style(panelCss)
+  try {
+    const Panel = createModelPanel(React, { call: createApi(), timeZone: timeZoneOf() })
+    const Icon = createModelsIcon(React)
+    const stopSlot = ctx.slots.inject(SLOT, () => ctx.slots.register({
+      name: SLOT,
+      key: KEY,
+      inject: sessionId => ({ sessionId }),
+      meta: { label: 'Models', icon: Icon, width: { min: 320, initial: 400, max: 560 } },
+    }, Panel))
+    return () => {
+      try { stopSlot?.() } finally { stopStyle?.() }
+    }
+  } catch (error) {
+    stopStyle?.()
+    throw error
+  }
 }
 
 export default apply

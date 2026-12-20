@@ -49,9 +49,10 @@ test('apply mounts the panel styles and injects into the sidebar slot', () => {
   const styles = []
   const injected = []
   let stopped = false
+  let styleStopped = false
   const ctx = {
     get: name => (name === 'react' ? React : undefined),
-    style: css => { styles.push(css); return () => {} },
+    style: css => { styles.push(css); return () => { styleStopped = true } },
     slots: {
       inject: (name) => { injected.push(name); return () => { stopped = true } },
       register: () => () => {},
@@ -64,6 +65,7 @@ test('apply mounts the panel styles and injects into the sidebar slot', () => {
   assert.equal(typeof stop, 'function')
   stop()
   assert.equal(stopped, true)
+  assert.equal(styleStopped, true, 'cleanup must also remove injected panel styles')
 })
 
 test('the injected callback registers the tab with its label, icon and width', () => {
@@ -345,4 +347,88 @@ test('undo on a route stored as an empty list restores the inherited list', asyn
   const undone = host.take('provider-save')
   assert.equal(undone.payload.patch.models, null)
   assert.equal(undone.payload.revision, 5)
+})
+
+test('undo refuses to overwrite a route that gained per-model overrides in Settings', async () => {
+  const host = createHost()
+  const { runtime } = panelOn(host)
+  let tree = await answerLoad(runtime, host, {
+    providers: providersView('r'),
+    details: { r: detailOf('r', { user: [{ id: 'm/one' }, { id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 1 }) },
+  })
+
+  button(tree, 'Disable m/one').props.onClick()
+  tree = await runtime.settle()
+  const write = host.take('provider-save')
+  const saved = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 2 })
+  write.resolve(saved)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: saved } })
+
+  // User adds modelOverrides in Settings without changing the models list itself.
+  const withOverrides = detailOf('r', {
+    user: [{ id: 'm/two' }],
+    overrides: { 'm/two': { maxTokens: 4096 } },
+    installed: [{ id: 'm/one' }, { id: 'm/two' }],
+  }, { revision: 3 })
+
+  button(tree, 'Undo last change').props.onClick()
+  tree = await runtime.settle()
+  host.take('provider-detail', entry => entry.payload.provider === 'r').resolve(withOverrides)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: withOverrides } })
+
+  assert.equal(host.count('provider-save'), 1, 'undo must not send a second provider-save when overrides exist')
+  assert.match(textOf(tree), /per-model overrides; edit it in Settings\./)
+  assert.throws(() => button(tree, 'Undo last change'), /no button/, 'undo must be cleared after refusal')
+})
+
+test('undo refuses to overwrite a route that became read-only or declared', async () => {
+  const host = createHost()
+  const { runtime } = panelOn(host)
+  let tree = await answerLoad(runtime, host, {
+    providers: providersView('r'),
+    details: { r: detailOf('r', { user: [{ id: 'm/one' }, { id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 1 }) },
+  })
+
+  button(tree, 'Disable m/one').props.onClick()
+  tree = await runtime.settle()
+  const saved = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 2 })
+  host.take('provider-save').resolve(saved)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: saved } })
+
+  // Route becomes non-editable (declared) even with same revision and same models list.
+  const declared = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 2, declared: true })
+  button(tree, 'Undo last change').props.onClick()
+  tree = await runtime.settle()
+  host.take('provider-detail', entry => entry.payload.provider === 'r').resolve(declared)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: declared } })
+
+  assert.equal(host.count('provider-save'), 1, 'undo must not write to a non-editable route')
+  assert.match(textOf(tree), /hand-declared route keeps only the models it lists/)
+  assert.throws(() => button(tree, 'Undo last change'), /no button/)
+})
+
+test('undo refuses to overwrite when route revision advanced since the last save', async () => {
+  const host = createHost()
+  const { runtime } = panelOn(host)
+  let tree = await answerLoad(runtime, host, {
+    providers: providersView('r'),
+    details: { r: detailOf('r', { user: [{ id: 'm/one' }, { id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 1 }) },
+  })
+
+  button(tree, 'Disable m/one').props.onClick()
+  tree = await runtime.settle()
+  const saved = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 2 })
+  host.take('provider-save').resolve(saved)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: saved } })
+
+  // Route stayed editable with identical models, but revision advanced (e.g. another field edited in Settings).
+  const bumped = detailOf('r', { user: [{ id: 'm/two' }], installed: [{ id: 'm/one' }, { id: 'm/two' }] }, { revision: 3 })
+  button(tree, 'Undo last change').props.onClick()
+  tree = await runtime.settle()
+  host.take('provider-detail', entry => entry.payload.provider === 'r').resolve(bumped)
+  tree = await answerLoad(runtime, host, { providers: providersView('r'), details: { r: bumped } })
+
+  assert.equal(host.count('provider-save'), 1, 'undo must abort when revision changed')
+  assert.match(textOf(tree), /r changed since the last change; nothing was undone\./)
+  assert.throws(() => button(tree, 'Undo last change'), /no button/)
 })
