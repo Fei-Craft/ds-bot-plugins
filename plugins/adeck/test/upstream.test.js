@@ -11,6 +11,7 @@ import {
   gitEnv,
   latestTag,
   latestVersion,
+  MAX_CHECK_INTERVAL_HOURS,
   pickLatestTag,
   REPO,
 } from '../lib/upstream.js'
@@ -810,6 +811,106 @@ test('ensureVersion replaces an incomplete non-empty version directory without f
     assert.equal(await readFile(join(upstream.versionDir('1.160.0'), '.ok'), 'utf8'), '1.160.0\n')
     await assert.rejects(() => readFile(join(upstream.versionDir('1.160.0'), 'junk', 'broken.txt'), 'utf8'), /ENOENT/)
   } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('ensureVersion recovers from a corrupted .dsh/index.mjs even after cachedVersion poisoned Node ESM cache', async () => {
+  for (const [label, brokenSource] of [
+    ['empty file', ''],
+    ['top-level throw', 'throw new Error("corrupted bundle")\n'],
+  ]) {
+    const root = await makeTemp('adeck-esm-poison-')
+    try {
+      const fixturesRoot = join(root, 'fixtures')
+      await makeFixtureUpstream(join(fixturesRoot, '1.160.0'), { version: '1.160.0', skills: 2 })
+      const cacheDir = join(root, 'cache')
+      const upstream = createUpstream({ cacheDir, run: fixtureFetcher({ '1.160.0': join(fixturesRoot, '1.160.0') }) })
+
+      // Seed a cached version dir with valid `.ok` and `.dsh/package.json` but broken `.dsh/index.mjs`.
+      const dir = upstream.versionDir('1.160.0')
+      await mkdir(join(dir, '.dsh'), { recursive: true })
+      await writeFile(join(dir, '.ok'), '1.160.0\n')
+      await writeFile(join(dir, '.dsh', 'package.json'), JSON.stringify({ name: 'dsh-plugin-adeck', version: '1.160.0' }))
+      await writeFile(join(dir, '.dsh', 'index.mjs'), brokenSource)
+
+      const poisoned = await upstream.cachedVersion('1.160.0')
+      assert.equal(poisoned.ok, false, `${label}: corrupted cached version must fail contractCheck`)
+
+      // Recovery must bypass the poisoned ESM cache entry and load the newly cloned healthy bundle.
+      const recovered = await upstream.ensureVersion('1.160.0')
+      assert.equal(recovered.ok, true, `${label}: recovery failed: ${recovered.reason}`)
+      assert.equal(recovered.skills, 2)
+      const listed = await recovered.module.createRyugiSkillProvider().list()
+      assert.equal(listed.length, 2)
+      assert.ok(listed.every(s => s.path.startsWith(dir)))
+
+      // Unchanged healthy file reuses the ESM cache on subsequent cachedVersion calls.
+      const reused = await upstream.cachedVersion('1.160.0')
+      assert.equal(reused.ok, true)
+      assert.equal(reused.module, recovered.module)
+    } finally {
+      await cleanTemp(root)
+    }
+  }
+})
+
+test('cachedVersion and activateCached reject non-semver path traversal versions', async () => {
+  const root = await makeTemp('adeck-cached-traversal-')
+  try {
+    const cacheDir = join(root, 'cache')
+    const upstream = createUpstream({ cacheDir, run: async () => { throw new Error('unexpected git call') } })
+    const escaped = join(cacheDir, 'escape')
+    await makeFixtureUpstream(escaped, { version: '../escape', skills: 1 })
+    await writeFile(join(escaped, '.ok'), '../escape\n')
+
+    for (const bad of ['../escape', '', 'v1.160.0', '1.160', '1.160.0/../../x']) {
+      const r1 = await upstream.cachedVersion(bad)
+      assert.equal(r1.ok, false, `cachedVersion(${JSON.stringify(bad)}) must fail`)
+      assert.match(r1.reason, /invalid Artideck version/)
+      const r2 = await upstream.activateCached(bad)
+      assert.equal(r2.ok, false, `activateCached(${JSON.stringify(bad)}) must fail`)
+      assert.match(r2.reason, /invalid Artideck version/)
+    }
+  } finally {
+    await cleanTemp(root)
+  }
+})
+
+test('runner clamps checkIntervalHours above 32-bit setInterval max and does not overflow or spin', async () => {
+  const root = await makeTemp('adeck-interval-clamp-')
+  const warnings = []
+  const onWarning = (warning) => warnings.push(warning)
+  process.on('warning', onWarning)
+  try {
+    const fixtures = await fixtureSet(root, { '1.160.0': {} })
+    const cacheDir = join(root, 'cache')
+    const fetch = fixtureFetcher(fixtures)
+    const setup = createUpstream({ cacheDir, run: fetch })
+    assert.equal((await setup.ensureVersion('1.160.0')).ok, true)
+    await setup.saveState({ current: '1.160.0', lastCheck: Date.now() })
+
+    let lsRemoteCalls = 0
+    const { runner } = runnerHarness({
+      checkIntervalHours: 720,
+      cacheDir,
+      run: async (command, args, options) => {
+        if (command === 'git' && args[0] === 'ls-remote') lsRemoteCalls += 1
+        return fetch(command, args, options)
+      },
+    })
+    assert.equal(runner.upstream.checkIntervalHours, MAX_CHECK_INTERVAL_HOURS)
+    await runner.start()
+    await new Promise(resolve => setTimeout(resolve, 60))
+    await runner.stop()
+    assert.equal(lsRemoteCalls, 0, 'clamped interval must not spin at 1ms')
+    assert.equal(
+      warnings.filter(w => w?.name === 'TimeoutOverflowWarning').length,
+      0,
+      `unexpected TimeoutOverflowWarning: ${warnings.map(w => w.message).join('; ')}`,
+    )
+  } finally {
+    process.off('warning', onWarning)
     await cleanTemp(root)
   }
 })

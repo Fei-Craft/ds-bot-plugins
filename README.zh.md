@@ -22,7 +22,7 @@ DS Bot 的 **插件面板（Plugins）** 默认拉取本仓库的 [`registry.jso
 - `schema/plugin.schema.json`：插件清单 v1 JSON Schema（已对齐 DS Bot v0.4.14 的 `execution`、`capabilities` 与 `replaces` 字段）。
 - `schema/kill-list.schema.json`：可选应急熔断清单 `kill-list.json` 的 JSON Schema（存在时自动校验并嵌入 `registry.json`）。
 - `scripts/build-registry.mjs`：零依赖校验与 `registry.json` 生成脚本。
-- `scripts/pin.mjs`：把每个清单的安装 spec 固定到最近一次改动其插件目录的提交，并检查已有 pin 是否仍为最新（`npm run pin` 负责重写）。
+- `scripts/pin.mjs`：把每个清单的安装 spec 固定到最近一次改动其插件目录的提交，并检查已有 pin 是否仍为最新（`npm run pin` 负责重写）。改动仓库自托管 `plugins/*` 插件的 PR 必须使用常规 Merge Commit 合入（`--merge`，禁止 Squash 或 Rebase），以确保被锁定的祖先提交 SHA 在 `main` 上持续可达。
 - `plugins/adeck/`：[Artideck](https://github.com/Innei/artideck) 的 `ds-bot-plugin-adeck` 兼容层（见下）。
 - `templates/basic-bot-plugin/`：通用 Bot 插件模板（`defineBotPlugin`）。
 - `templates/browser-provider-plugin/`：可替换浏览器插件模板（`defineBrowserProvider`）。

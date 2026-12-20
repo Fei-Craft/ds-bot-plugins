@@ -22,7 +22,7 @@ DS Bot's **Plugins** panel reads [`registry.json`](registry.json) from this repo
 - `schema/plugin.schema.json`: JSON Schema for manifest v1 (supports DS Bot v0.4.14 `execution`, `capabilities`, and `replaces` fields).
 - `schema/kill-list.schema.json`: JSON Schema for optional `kill-list.json` emergency revocation documents embedded into `registry.json`.
 - `scripts/build-registry.mjs`: Validator and deterministic `registry.json` generator.
-- `scripts/pin.mjs`: Pins each manifest's install spec to the commit that last touched its plugin directory, and checks that existing pins are still current (`npm run pin` rewrites them).
+- `scripts/pin.mjs`: Pins each manifest's install spec to the commit that last touched its plugin directory, and checks that existing pins are still current (`npm run pin` rewrites them). PRs modifying self-hosted `plugins/*` packages must be merged with a regular merge commit (`--merge`, never squash or rebase) so pinned ancestor SHAs remain reachable on `main`.
 - `plugins/adeck/`: The `ds-bot-plugin-adeck` compat layer for [Artideck](https://github.com/Innei/artideck) (see below).
 - `templates/basic-bot-plugin/`: Starter template for a general Bot plugin using `defineBotPlugin`.
 - `templates/browser-provider-plugin/`: Starter template for a replaceable browser plugin using `defineBrowserProvider`.

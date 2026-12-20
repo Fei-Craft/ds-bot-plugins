@@ -15,8 +15,12 @@ const DEFAULT_TIMEOUT_MS = 120_000
 // by another runner or another process sharing this cache directory.
 const LEFTOVER_TMP_MAX_AGE_MS = DEFAULT_TIMEOUT_MS * 2
 const DEFAULT_CHECK_HOURS = 24
+export const MAX_INTERVAL_MS = 2_147_483_647
+export const MAX_CHECK_INTERVAL_HOURS = Math.floor(MAX_INTERVAL_MS / 3_600_000)
 const GIT_CONFIG_RE = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/
 const RENAME_COLLISION_CODES = new Set(['ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EISDIR', 'ENOTDIR'])
+
+let reloadGeneration = 0
 
 export function defaultCacheDir(env = process.env) {
   const base = env.XDG_CACHE_HOME || join(homedir(), '.cache')
@@ -118,7 +122,7 @@ async function removeTree(dir) {
  * The provider is created without a root so it resolves skills exactly like
  * upstream's own `apply` does (from the module's `import.meta.url`).
  */
-export async function contractCheck(dir, version) {
+export async function contractCheck(dir, version, { generation = reloadGeneration } = {}) {
   const pkgPath = join(dir, '.dsh', 'package.json')
   let pkg
   try {
@@ -129,9 +133,21 @@ export async function contractCheck(dir, version) {
   if (pkg.name !== 'dsh-plugin-adeck') return { ok: false, reason: `unexpected package name ${JSON.stringify(pkg.name)}` }
   if (pkg.version !== version) return { ok: false, reason: `unexpected version ${JSON.stringify(pkg.version)} (wanted ${version})` }
 
+  const entryPath = join(dir, '.dsh', 'index.mjs')
+  let entryStat
+  try {
+    entryStat = await stat(entryPath)
+  } catch (error) {
+    return { ok: false, reason: `missing or unreadable .dsh/index.mjs: ${error.message}` }
+  }
+  // Include file identity and reload generation in the query string so healthy
+  // unchanged files reuse Node's ESM cache while a replaced directory bypasses
+  // any poisoned module namespace or evaluation error cached at the same path.
+  const cacheTag = `${entryStat.ino}-${entryStat.mtimeMs}-${entryStat.size}-${generation}`
+
   let module
   try {
-    module = await import(`${pathToFileURL(join(dir, '.dsh', 'index.mjs')).href}?v=${encodeURIComponent(version)}`)
+    module = await import(`${pathToFileURL(entryPath).href}?v=${encodeURIComponent(version)}&s=${encodeURIComponent(cacheTag)}`)
   } catch (error) {
     return { ok: false, reason: `failed to import .dsh/index.mjs: ${error.message}` }
   }
@@ -196,7 +212,10 @@ export function createUpstream(options = {}) {
   const cacheDir = resolve(options.cacheDir ?? defaultCacheDir(options.env))
   const versionsDir = join(cacheDir, 'versions')
   const stateFile = join(cacheDir, 'state.json')
-  const checkIntervalHours = options.checkIntervalHours ?? DEFAULT_CHECK_HOURS
+  const rawHours = options.checkIntervalHours
+  const checkIntervalHours = Number.isFinite(rawHours) && rawHours > 0
+    ? Math.min(rawHours, MAX_CHECK_INTERVAL_HOURS)
+    : DEFAULT_CHECK_HOURS
 
   function versionDir(version) {
     return join(versionsDir, version)
@@ -212,6 +231,9 @@ export function createUpstream(options = {}) {
    * skills }` or `{ ok: false, reason }`).
    */
   async function cachedVersion(version) {
+    if (typeof version !== 'string' || !SEMVER_RE.test(version)) {
+      return { ok: false, reason: `invalid Artideck version "${version}"` }
+    }
     const ok = await readMarker(markerPath(version))
     if (ok !== version) return { ok: false, reason: `version ${version} is not cached` }
     return contractCheck(versionDir(version), version)
@@ -256,6 +278,7 @@ export function createUpstream(options = {}) {
       try {
         await rename(tmp, dir)
         tmp = null
+        reloadGeneration += 1
       } catch (error) {
         if (!RENAME_COLLISION_CODES.has(error?.code)) throw error
         const winner = await cachedVersion(version)
@@ -277,6 +300,7 @@ export function createUpstream(options = {}) {
         try {
           await rename(tmp, dir)
           tmp = null
+          reloadGeneration += 1
         } catch (retryError) {
           if (RENAME_COLLISION_CODES.has(retryError?.code)) {
             const retryWinner = await cachedVersion(version)
@@ -382,7 +406,7 @@ export function createRunner({
   onState,
 }) {
   const upstream = createUpstream({ cacheDir, run, env, checkIntervalHours })
-  const intervalMs = (checkIntervalHours ?? upstream.checkIntervalHours) * 3_600_000
+  const intervalMs = Math.max(1, Math.min(Math.round(upstream.checkIntervalHours * 3_600_000), MAX_INTERVAL_MS))
   const pinned = version !== 'latest'
 
   let live = null

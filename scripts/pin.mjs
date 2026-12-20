@@ -4,6 +4,10 @@
 //
 //   node scripts/pin.mjs           check pins (CI)
 //   node scripts/pin.mjs --write   rewrite every pin to `git log -1 -- <path>`
+//
+// Merge requirement: PRs that change self-hosted `plugins/*` code and pin an
+// in-PR commit must be merged with a regular merge commit (`--merge`, never
+// squash or rebase) so pinned ancestor SHAs remain reachable on `main`.
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'

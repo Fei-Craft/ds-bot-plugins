@@ -5,7 +5,7 @@
 // upstream bundle drives its own CLI (skills/artifacts/app/ryugi.cjs); nothing
 // upstream is vendored here.
 import { activate, createAllowAllPolicy, createDsBotPolicy } from './lib/gate.js'
-import { createRunner, defaultCacheDir, REPO } from './lib/upstream.js'
+import { createRunner, defaultCacheDir, MAX_CHECK_INTERVAL_HOURS, REPO } from './lib/upstream.js'
 
 export const name = 'ds-bot-plugin-adeck'
 // Cordis does not understand `{ optional: [...] }` (it resolves as a service
@@ -50,7 +50,7 @@ function normalizeConfig(config = {}) {
     version: rawVersion ? rawVersion.replace(/^v(?=\d+\.\d+\.\d+$)/i, '') : DEFAULT_VERSION,
     injectInGroups: config.injectInGroups === true,
     checkIntervalHours: Number.isFinite(config.checkIntervalHours) && config.checkIntervalHours > 0
-      ? config.checkIntervalHours
+      ? Math.min(config.checkIntervalHours, MAX_CHECK_INTERVAL_HOURS)
       : DEFAULT_CHECK_HOURS,
     cacheDir: typeof config.cacheDir === 'string' && config.cacheDir.trim() ? config.cacheDir.trim() : defaultCacheDir(),
   }
@@ -149,24 +149,30 @@ export function apply(ctx, rawConfig = {}, deps = {}) {
     nativeOff = service.registerPlugin(nativeDescriptor)
   }
 
-  register()
-  ctx.on?.('internal/service', (key) => {
-    if (key === 'dsBotPlugins') register()
-  })
-
   // Plain DSH fallback: no DS Bot plugin host by the time the app is ready.
   // If `dsBotPlugins` shows up later, `register()` stops the plain runner and
   // mounts the native plugin, which starts the runner with the DS Bot policy.
+  let appReadyHooked = false
   const startPlain = () => {
     if (disposed || nativeOff || runner) return
     plain = true
     startRunner(createAllowAllPolicy())
     log('info', 'Artideck compat: DS Bot plugin host not found, running in plain DSH mode')
   }
-  const appReady = serviceOf('appReady')
-  if (typeof appReady?.onReady === 'function') {
+  const hookAppReady = () => {
+    if (disposed || nativeOff || appReadyHooked) return
+    const appReady = serviceOf('appReady')
+    if (typeof appReady?.onReady !== 'function') return
+    appReadyHooked = true
     ctx.effect(() => appReady.onReady(startPlain))
   }
+
+  register()
+  hookAppReady()
+  ctx.on?.('internal/service', (key) => {
+    if (key === 'dsBotPlugins') register()
+    if (key === 'appReady') hookAppReady()
+  })
 
   ctx.effect(() => () => {
     disposed = true

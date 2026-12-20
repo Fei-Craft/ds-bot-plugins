@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply, inject, name } from '../index.js'
+import { MAX_CHECK_INTERVAL_HOURS } from '../lib/upstream.js'
 
 test('bundle exports name and no required services', () => {
   assert.equal(name, 'ds-bot-plugin-adeck')
@@ -273,4 +274,48 @@ test('startRunner catches rejected or throwing runner.start() and logs a warning
   } finally {
     process.off('unhandledRejection', onUnhandled)
   }
+})
+
+test('checkIntervalHours above 32-bit timer max is clamped in config normalization', () => {
+  const descriptors = []
+  const ctx = fakeCtx({
+    service: { dsBotPlugins: { registerPlugin(desc) { descriptors.push(desc); return () => {} } } },
+  })
+  const { runners, createRunner } = fakeRunnerFactory()
+  apply(ctx, { checkIntervalHours: 720, cacheDir: '/tmp/adeck-index-clamp' }, { createRunner })
+  descriptors[0].mount(fakeHost())
+  assert.equal(runners[0].options.checkIntervalHours, MAX_CHECK_INTERVAL_HOURS)
+})
+
+test('plain DSH fallback hooks appReady when appReady is provided after apply (at most once)', () => {
+  const ready = []
+  const ctx = fakeCtx()
+  const { runners, createRunner } = fakeRunnerFactory()
+  apply(ctx, { cacheDir: '/tmp/adeck-index-late-ready' }, { createRunner })
+  assert.equal(runners.length, 0)
+
+  ctx.provide('appReady', { onReady: (fn) => { ready.push(fn); return () => {} } })
+  ctx.emit('internal/service', 'appReady')
+  ctx.emit('internal/service', 'appReady')
+  assert.equal(ready.length, 1, 'late appReady must only be hooked once')
+
+  ready[0]()
+  assert.equal(runners.length, 1)
+  assert.equal(runners[0].started, 1)
+  assert.equal(runners[0].policies[0].allow({ id: 'any-group' }), true)
+  ctx.disposeAll()
+  assert.equal(runners[0].stopped, 1)
+})
+
+test('late appReady does not hook or start plain mode when dsBotPlugins already registered', () => {
+  const ready = []
+  const ctx = fakeCtx({
+    service: { dsBotPlugins: { registerPlugin: () => () => {} } },
+  })
+  const { runners, createRunner } = fakeRunnerFactory()
+  apply(ctx, { cacheDir: '/tmp/adeck-index-native-first' }, { createRunner })
+  ctx.provide('appReady', { onReady: (fn) => { ready.push(fn); return () => {} } })
+  ctx.emit('internal/service', 'appReady')
+  assert.equal(ready.length, 0)
+  assert.equal(runners.length, 0)
 })
