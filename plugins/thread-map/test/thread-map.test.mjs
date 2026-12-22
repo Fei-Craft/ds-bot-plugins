@@ -853,6 +853,112 @@ test('current-range analysis preserves open AI to-dos from earlier parts and rea
     assert.equal(readNewPart.json.value.map.nodes.some(node => node.title === 'Current step'), false)
     assert.ok(readNewPart.json.value.map.nodes.length > 0)
 
+    // P2 regression: mutateTodo on a new part must still seed heuristic to-dos when a stale prior-part AI map exists.
+    eventsByPart.b1c[2] = {
+      seq: 3,
+      type: 'assistant/message',
+      data: { content: [{ type: 'text', text: '- [ ] New part open task\n- [x] New part done task' }] },
+      time: 2002,
+    }
+    const addOnNewPart = await post({ action: 'todo', payload: { sessionId: 'b1c', range: 'current', action: 'add', text: 'Manual on new part' } })
+    assert.equal(addOnNewPart.status, 200)
+    const addNewTexts = addOnNewPart.json.value.todos.map(item => item.text)
+    assert.ok(addNewTexts.includes('Manual on new part'))
+    assert.ok(addNewTexts.includes('New part open task'), 'new-part heuristic open to-do must survive add despite stale AI map')
+    assert.ok(addNewTexts.includes('New part done task'))
+
+    const clearOnNewPart = await post({ action: 'todo', payload: { sessionId: 'b1c', range: 'current', action: 'clear-done' } })
+    assert.equal(clearOnNewPart.status, 200)
+    assert.equal(clearOnNewPart.json.value.todos.some(item => item.text === 'New part done task'), false)
+    const readNewPartAfterClear = await post({ action: 'read', payload: { sessionId: 'b1c', range: 'current' } })
+    assert.equal(readNewPartAfterClear.json.value.map.todos.some(item => item.text === 'New part done task'), false, 'cleared new-part heuristic item must stay tombstoned')
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('analyzeMap preserves and upgrades open heuristic to-dos re-extracted by AI after an earlier mutation', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-ai-upgrade-'))
+  try {
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map')
+    await mkdir(pluginDataDir, { recursive: true })
+    const bot = { id: 'b1', name: 'Helper', sessionId: 'b1', parts: ['b1'] }
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: id => (id === 'b1' ? bot : undefined),
+      roomOf: () => undefined,
+      partsOf: () => [{ sessionId: 'b1' }],
+      chatOwners: new Map([['b1', 'b1']]),
+      roomOwners: new Map(),
+      pastOwners: new Map(),
+      defaultModel: async () => 'test/model',
+      isLocalAgentRoute: () => false,
+      assembleLlm: async () => ({
+        finish: { kind: 'stop' },
+        blocks: () => [{
+          type: 'text',
+          text: JSON.stringify({
+            origin: { title: 'Token rotation plan', summary: 'Rotate staging token', turn: 1 },
+            branches: [{ id: 'main', label: 'Main', status: 'active' }],
+            nodes: [{
+              id: 'n1', title: 'Rotate token', summary: 'Rotate staging token', kind: 'origin', status: 'active',
+              branchId: 'main', parentId: null, turn: 1, partIndex: 1,
+            }],
+            todos: [{ text: 'Rotate staging token', done: false, nodeId: 'n1', turn: 1 }],
+          }),
+        }],
+      }),
+    }
+    const service = createThreadMapService({
+      ctx: {
+        sessionController: {
+          page: async ({ beforeSeq }) => {
+            if (beforeSeq !== undefined) return { records: [], hasMore: false }
+            return {
+              records: [
+                { event: { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 1000 } },
+                { event: { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'What is next?' }] }, time: 1001 } },
+                { event: { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: '- [ ] Rotate staging token' }] }, time: 1002 } },
+                { event: { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 1003 } },
+              ],
+              hasMore: false,
+            }
+          },
+        },
+      },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    // Mutate before AI analysis so the heuristic to-do is persisted with source: 'heuristic'.
+    const addRes = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'add', text: 'Manual note' } })
+    assert.equal(addRes.status, 200)
+    assert.ok(addRes.json.value.todos.some(item => item.text === 'Rotate staging token' && item.source === 'heuristic'))
+
+    // Running AI analysis that re-extracts 'Rotate staging token' must preserve it (upgraded to 'ai'), never drop it.
+    const analyzeRes = await post({ action: 'analyze', payload: { sessionId: 'b1', range: 'current' } })
+    assert.equal(analyzeRes.status, 200)
+    const rotated = analyzeRes.json.value.map.todos.find(item => item.text === 'Rotate staging token')
+    assert.ok(rotated, 'AI-re-extracted to-do previously persisted as heuristic must not be deleted')
+    assert.equal(rotated.source, 'ai')
+    assert.equal(rotated.done, false)
+
+    const readAfter = await post({ action: 'read', payload: { sessionId: 'b1', range: 'current' } })
+    assert.ok(readAfter.json.value.map.todos.some(item => item.text === 'Rotate staging token' && item.source === 'ai'))
+
     await service.dispose()
   } finally {
     await rm(home, { recursive: true, force: true })

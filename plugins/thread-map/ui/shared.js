@@ -367,7 +367,11 @@ export function mergeTodos(existingTodos = [], extracted = [], { roomTodos = [],
       text: resolvedText,
       done: (entry.source === 'room' || entry._roomSynced === true) ? entry.done === true : (prev ? prev.done : entry.done === true),
       source: prev
-        ? (prev.source === 'user' ? 'user' : (prev.source !== 'room' ? prev.source : source))
+        ? (prev.source === 'user'
+          ? 'user'
+          : (prev.source === 'heuristic' && source === 'ai'
+            ? 'ai'
+            : (prev.source !== 'room' ? prev.source : source)))
         : source,
       nodeId: entry.nodeId ?? prev?.nodeId ?? null,
       turn: Number.isInteger(entry.turn) ? entry.turn : (prev?.turn ?? null),

@@ -852,6 +852,15 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
     return savedMap.latestFingerprint && savedMap.latestFingerprint !== currentFp ? 1 : 0
   }
 
+  function savedMapMatchesCurrentPart(saved, range, currentSessionId) {
+    if (!saved || saved.mode !== 'ai') return false
+    if (range === 'all') return true
+    const analyzedPart = typeof saved.partSessionId === 'string' && saved.partSessionId
+      ? saved.partSessionId
+      : (typeof saved.sessionId === 'string' && saved.sessionId ? saved.sessionId : null)
+    return !analyzedPart || analyzedPart === currentSessionId
+  }
+
   async function readMap(body, signal) {
     const scope = resolveScope(body.sessionId)
     const range = body.range === 'all' ? 'all' : 'current'
@@ -863,12 +872,7 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
     ])
     const roomTodos = roomTodosOf(scope.room, scope.sessionId)
     const saved = store?.maps?.[range]
-    const analyzedPart = typeof saved?.partSessionId === 'string' && saved.partSessionId
-      ? saved.partSessionId
-      : (typeof saved?.sessionId === 'string' && saved.sessionId ? saved.sessionId : null)
-    const savedMatchesCurrentPart = range === 'all'
-      || !analyzedPart
-      || analyzedPart === (loaded.currentSessionId ?? scope.sessionId)
+    const savedMatchesCurrentPart = savedMapMatchesCurrentPart(saved, range, loaded.currentSessionId ?? scope.sessionId)
     if (savedMatchesCurrentPart && saved && saved.mode === 'ai' && Array.isArray(saved.nodes) && saved.nodes.length > 0 && loaded.turns.length > 0) {
       // Refresh room todo sync & live session flags while preserving ALL stored open AI/manual to-dos.
       const rawExisting = Array.isArray(store.todos) ? store.todos : (saved.todos ?? [])
@@ -975,14 +979,17 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
         if (isStale()) {
           throw Object.assign(new Error('Analysis cancelled.'), { name: 'AbortError' })
         }
+        // Parse raw AI todos without pre-merging store/room state so previously persisted
+        // heuristic items are not misclassified and dropped before the authoritative
+        // locked mergeTodos pass below.
         const rawParsed = parseAiChatMap(text, {
           scopeId: scope.scopeId,
           scopeKind: scope.scopeKind,
           sessionId: scope.sessionId,
           range,
           turns: loaded.turns,
-          existingTodos: store?.todos ?? [],
-          roomTodos,
+          existingTodos: [],
+          roomTodos: [],
           hasEarlierParts: loaded.hasEarlierParts,
           model,
         })
@@ -1109,8 +1116,9 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       const store = (await readStore(scope.scopeId)) ?? { version: CHAT_MAP_VERSION, maps: {}, todos: [] }
       let list = Array.isArray(store.todos) ? store.todos.map(item => sanitizeTodo(scope.sessionId, item)) : []
       // Rebuild the same reconciled list the read path shows whenever the active range has no
-      // saved AI map yet, so heuristic to-dos never vanish on mutations and clear-done sees them.
-      if (store.maps?.[range]?.mode !== 'ai') {
+      // saved AI map matching the current part, so heuristic to-dos never vanish on mutations
+      // and clear-done sees them even after advancing to a new part.
+      if (!savedMapMatchesCurrentPart(store.maps?.[range], range, scope.sessionId)) {
         const loaded = await loadTurns(scope, range, signal)
         const seed = buildHeuristicMap({
           scopeId: scope.scopeId,
