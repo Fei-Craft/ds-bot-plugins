@@ -464,7 +464,12 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
     const id = typeof rawId === 'string' ? rawId.trim() : ''
     if (!id) throw invalid('sessionId is required')
     const past = rt.pastOwners?.get(id)
+    const groupOwner = rt.groupOwners?.get(id)
+    const groupRoomId = typeof groupOwner === 'string'
+      ? groupOwner
+      : (typeof groupOwner?.roomId === 'string' ? groupOwner.roomId : undefined)
     const roomId = rt.roomOf?.(id)?.id
+      ?? groupRoomId
       ?? rt.roomOwners?.get(id)
       ?? (past?.roomId !== undefined ? past.roomId : undefined)
     if (roomId !== undefined) {
@@ -775,7 +780,8 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       if (!reply) throw new Error(`${route.provider}/${route.model} wrote nothing.`)
       return reply
     }
-    const info = await ctx.llm?.resolveModelInfo?.(route.provider, route.model).catch(() => undefined)
+    const llm = ctx?.llm ?? ctx?.get?.('llm')
+    const info = await llm?.resolveModelInfo?.(route.provider, route.model).catch(() => undefined)
     const efforts = info?.reasoning?.efforts ?? []
     const effort = efforts.some(entry => entry.id === 'off') ? 'off' : efforts.at(0)?.id
     const firstBudget = Math.min(info?.defaultMaxTokens ?? MODEL_MAX_TOKENS, MODEL_MAX_TOKENS)

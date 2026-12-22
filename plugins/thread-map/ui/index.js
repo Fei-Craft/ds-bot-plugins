@@ -27,6 +27,7 @@ const ZH = {
   'Open': '未完成',
   'Done': '已完成',
   'Analyzing branches and follow-ups…': '正在梳理分支与遗留事项…',
+  'Showing recent history only (earlier turns truncated)': '仅展示近期历史（更早轮次已截断）',
   'No timeline yet': '还没有对话脉络',
   'Send a message and Thread map will track the starting goal, side branches, and follow-up to-dos.': '发送消息后，这里会自动记录初始目标、话题分叉收拢与遗留待办。',
   'Open a Bot or group chat to view its Thread map.': '打开一个 Bot 或群聊即可查看对话脉络。',
@@ -766,7 +767,12 @@ export function apply(ctx) {
       ? (roster?.byId?.[sessionId] ?? (roster?.bots ?? []).find(b => b.id === sessionId || b.sessionId === sessionId || (b.parts ?? []).includes(sessionId)))
       : undefined
     const room = sessionId
-      ? (roster?.roomsById?.[sessionId] ?? (roster?.rooms ?? []).find(r => r.id === sessionId || r.sessionId === sessionId || (r.parts ?? []).includes(sessionId)))
+      ? (roster?.roomsById?.[sessionId] ?? (roster?.rooms ?? []).find(r => (
+          r.id === sessionId
+          || r.sessionId === sessionId
+          || (r.parts ?? []).includes(sessionId)
+          || (r.ownParts ?? []).includes(sessionId)
+        )))
       : undefined
     const isGroup = room !== undefined
     const isTeamChat = bot !== undefined || room !== undefined
@@ -801,6 +807,7 @@ export function apply(ctx) {
       staleCount: 0,
       hasEarlierParts: false,
       partCount: 1,
+      truncated: false,
       error: null,
     })
     const [hoveredNodeId, setHoveredNodeId] = useState(null)
@@ -879,6 +886,7 @@ export function apply(ctx) {
           staleCount: Number.isFinite(res?.staleCount) ? res.staleCount : 0,
           hasEarlierParts: res?.hasEarlierParts === true,
           partCount: Number.isInteger(res?.partCount) ? res.partCount : 1,
+          truncated: res?.truncated === true,
           error: serverError,
         })
       } catch (error) {
@@ -928,6 +936,7 @@ export function apply(ctx) {
           staleCount: Number.isFinite(res?.staleCount) ? res.staleCount : 0,
           hasEarlierParts: res?.hasEarlierParts === true,
           partCount: Number.isInteger(res?.partCount) ? res.partCount : 1,
+          truncated: res?.truncated === true,
           error: null,
         })
       } catch (error) {
@@ -1311,7 +1320,10 @@ export function apply(ctx) {
         : state.analyzing
           ? h('div', { className: 'dsb-tmap-status', role: 'status' },
               h('span', { className: 'dsb-tmap-status-msg' }, t('Analyzing branches and follow-ups…')))
-          : null,
+          : state.truncated
+            ? h('div', { className: 'dsb-tmap-status', role: 'status' },
+                h('span', { className: 'dsb-tmap-status-msg' }, t('Showing recent history only (earlier turns truncated)')))
+            : null,
 
       state.loading && !map
         ? h('div', { className: 'dsb-tmap-skel', 'aria-busy': true },

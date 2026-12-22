@@ -1099,3 +1099,102 @@ test('currentPartOf prefers live bot.sessionId over archived bot.parts segments'
   assert.equal(currentPartOf({ parts: ['b1_part1', 'b1_part2'] }), 'b1_part2')
   assert.equal(currentPartOf(null), '')
 })
+
+test('resolveScope resolves rolled-over group sessions via canonical rt.groupOwners (string & { roomId }) and callModelOnce tolerates omitted ctx', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-group-owners-'))
+  try {
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map')
+    await mkdir(pluginDataDir, { recursive: true })
+    const roomA = { id: 'r1', name: 'Ops Room', sessionId: 'r1_part2', todos: [{ id: 'rt1', text: 'Check alerts', done: false }] }
+    const roomB = { id: 'r2', name: 'Design Room', sessionId: 'r2_part3', todos: [] }
+    const eventsBySession = {
+      r1_part2: [
+        { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 1000 },
+        { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Let us check ops alerts' }] }, time: 1001 },
+        { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: '- [ ] Verify pager policy' }] }, time: 1002 },
+        { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 1003 },
+      ],
+      r2_part3: [
+        { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 2000 },
+        { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Review sidebar copy' }] }, time: 2001 },
+        { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: 'Looks good' }] }, time: 2002 },
+        { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 2003 },
+      ],
+    }
+    // Note: ONLY canonical rt.groupOwners is provided (no rt.roomOwners mock), testing both string and { roomId } shapes.
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: () => undefined,
+      roomOf: id => (id === 'r1' ? roomA : (id === 'r2' ? roomB : undefined)),
+      sessionOfRoom: room => room?.sessionId ?? room?.id,
+      partsOf: id => [{ sessionId: id === 'r1' ? 'r1_part2' : 'r2_part3' }],
+      chatOwners: new Map(),
+      groupOwners: new Map([
+        ['r1_part2', { roomId: 'r1' }],
+        ['r2_part3', 'r2'],
+      ]),
+      pastOwners: new Map(),
+      defaultModel: async () => 'test/model',
+      isLocalAgentRoute: () => false,
+      assembleLlm: async () => ({
+        finish: { kind: 'stop' },
+        blocks: () => [{
+          type: 'text',
+          text: JSON.stringify({
+            origin: { title: 'Ops alerts', summary: 'Ops alerts', turn: 1 },
+            branches: [{ id: 'main', label: 'Main', status: 'active' }],
+            nodes: [{
+              id: 'n1', title: 'Check alerts', summary: 'Verify pager', kind: 'origin', status: 'active',
+              branchId: 'main', parentId: null, turn: 1, partIndex: 1,
+            }],
+            todos: [{ text: 'Verify pager policy', done: false, nodeId: 'n1', turn: 1 }],
+          }),
+        }],
+      }),
+    }
+    const service = createThreadMapService({
+      // Deliberately omit ctx.llm (and test ctx without llm) while providing sessionController on ctx.
+      ctx: {
+        sessionController: {
+          page: async ({ address, beforeSeq }) => {
+            if (beforeSeq !== undefined) return { records: [], hasMore: false }
+            const list = eventsBySession[address?.sessionId] ?? []
+            return { records: list.map(event => ({ event })), hasMore: false }
+          },
+        },
+      },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    const readA = await post({ action: 'read', payload: { sessionId: 'r1_part2' } })
+    assert.equal(readA.status, 200)
+    assert.equal(readA.json.value.map.scopeKind, 'room')
+    assert.equal(readA.json.value.map.scopeId, 'r1')
+    assert.ok(readA.json.value.map.todos.some(item => item.text === 'Check alerts' && item.source === 'room'))
+
+    const readB = await post({ action: 'read', payload: { sessionId: 'r2_part3' } })
+    assert.equal(readB.status, 200)
+    assert.equal(readB.json.value.map.scopeKind, 'room')
+    assert.equal(readB.json.value.map.scopeId, 'r2')
+
+    const analyzeA = await post({ action: 'analyze', payload: { sessionId: 'r1_part2', range: 'current' } })
+    assert.equal(analyzeA.status, 200)
+    assert.equal(analyzeA.json.value.map.mode, 'ai')
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
