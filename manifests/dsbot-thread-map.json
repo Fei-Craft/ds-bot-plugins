@@ -15,7 +15,7 @@
   "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
   "install": {
     "packageName": "dsbot-thread-map",
-    "spec": "github:Fei-Craft/ds-bot-plugins#0712c657555abb2d1bb9a09b605ce20858162865&path:plugins/thread-map"
+    "spec": "github:Fei-Craft/ds-bot-plugins#3368bcc45a62836c42453df55e48c7284c0e9335&path:plugins/thread-map"
   },
   "locales": {
     "zh": {
