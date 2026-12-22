@@ -156,24 +156,33 @@ const rowMatchesId = (row, messageId) => row.getAttribute('data-bt-message-id') 
   || (row.getAttribute('data-bt-message-ids')?.split(' ').includes(messageId) ?? false)
 
 function findMountedMessageRow(root, { sessionId, sessionIds, strictSession = false, turn, snippet, role, group, messageId }) {
-  const selector = messageId
-    ? '[data-bt-message-id]'
-    : Number.isInteger(turn)
-      ? `[data-bt-message-turn="${turn}"]`
-      : '[data-bt-message-session]'
   const allowed = !strictSession && Array.isArray(sessionIds) && sessionIds.length > 0
     ? new Set([sessionId, ...sessionIds].filter(Boolean))
     : null
-  const rows = [...(root?.querySelectorAll?.(selector) ?? [])].filter((row) => {
+  const rowsFor = (selector) => [...(root?.querySelectorAll?.(selector) ?? [])].filter((row) => {
     const rowSession = row.getAttribute('data-bt-message-session')
     return allowed ? allowed.has(rowSession) : rowSession === sessionId
   })
-  const preferred = role === undefined ? rows : rows.filter(row => row.getAttribute('data-bt-message-role') === role)
-  if (messageId) return preferred.find(row => rowMatchesId(row, messageId))
-  if (group) return preferred[0]
-  const needle = normMatch(snippet).replace(/^…/, '')
-  const matched = needle ? preferred.filter(row => normMatch(row.textContent).includes(needle)) : []
-  return matched[0] ?? preferred[0] ?? rows[0]
+  const pick = (rows) => {
+    if (rows.length === 0) return undefined
+    const preferred = role === undefined ? rows : rows.filter(row => row.getAttribute('data-bt-message-role') === role)
+    if (group) return preferred[0] ?? rows[0]
+    const needle = normMatch(snippet).replace(/^…/, '')
+    const matched = needle ? preferred.filter(row => normMatch(row.textContent).includes(needle)) : []
+    return matched[0] ?? preferred[0] ?? rows[0]
+  }
+  if (messageId) {
+    const idRows = rowsFor('[data-bt-message-id]')
+    const exact = idRows.find(row => rowMatchesId(row, messageId)
+      && (role === undefined || row.getAttribute('data-bt-message-role') === role))
+      ?? idRows.find(row => rowMatchesId(row, messageId))
+    if (exact) return exact
+    // Synthetic ids like `event:<seq>` never exist on mounted rows; fall back to turn/snippet/role.
+  }
+  const selector = Number.isInteger(turn)
+    ? `[data-bt-message-turn="${turn}"]`
+    : '[data-bt-message-session]'
+  return pick(rowsFor(selector))
 }
 
 const activeHighlights = new WeakMap()
@@ -817,6 +826,7 @@ export function apply(ctx) {
     const mountedRef = useRef(true)
     const reqGenRef = useRef(0)
     const analyzeGenRef = useRef(0)
+    const pendingAnalyzeRef = useRef(0)
     const todoGenRef = useRef(0)
     const loadAbortRef = useRef(null)
     const activeKey = `${scopeId}\0${activeSessionId}\0${range}`
@@ -836,6 +846,7 @@ export function apply(ctx) {
       setSelectedNodeId(null)
       setEarlierHintNodeId(null)
       setTodoFilterNodeId(null)
+      pendingAnalyzeRef.current = 0
     }, [activeKey])
 
     useEffect(() => {
@@ -843,6 +854,7 @@ export function apply(ctx) {
       setTodoDraft('')
       setMutationError(null)
       analyzeGenRef.current += 1
+      pendingAnalyzeRef.current = 0
       setState(prev => ({ ...prev, loading: Boolean(scopeId), analyzing: false, error: null }))
     }, [scopeId])
 
@@ -904,6 +916,7 @@ export function apply(ctx) {
       const targetKey = activeKeyRef.current
       const gen = ++reqGenRef.current
       const analyzeGen = ++analyzeGenRef.current
+      pendingAnalyzeRef.current = analyzeGen
       loadAbortRef.current?.abort()
       setMutationError(null)
       setState(prev => ({ ...prev, analyzing: true, error: null }))
@@ -927,17 +940,41 @@ export function apply(ctx) {
       } catch (error) {
         if (!mountedRef.current || activeKeyRef.current !== targetKey || analyzeGen !== analyzeGenRef.current) return
         setState(prev => ({ ...prev, analyzing: false, error: t(error?.message ?? String(error)) }))
+      } finally {
+        if (pendingAnalyzeRef.current === analyzeGen) pendingAnalyzeRef.current = 0
       }
     }, [readOnly, activeSessionId, range, lang, t])
 
     const cancelAnalyze = useCallback(async () => {
       const targetKey = activeKeyRef.current
       const cancelGen = ++analyzeGenRef.current
+      pendingAnalyzeRef.current = 0
       try { await postAction('cancel', { sessionId: activeSessionId, range }) } catch { /* ignore */ }
       if (mountedRef.current && activeKeyRef.current === targetKey && cancelGen === analyzeGenRef.current) {
         setState(prev => ({ ...prev, analyzing: false }))
       }
     }, [activeSessionId, range])
+
+    // Reattach to an in-flight host analysis after switching chats or reopening the tab.
+    useEffect(() => {
+      if (!isVisible || !isTeamChat || !state.analyzing || pendingAnalyzeRef.current !== 0) return undefined
+      let cancelled = false
+      let attempts = 0
+      const maxAttempts = 120
+      const timer = setInterval(() => {
+        if (cancelled) return
+        attempts += 1
+        if (attempts > maxAttempts) {
+          clearInterval(timer)
+          return
+        }
+        void loadMap(range, { silent: true })
+      }, 1500)
+      return () => {
+        cancelled = true
+        clearInterval(timer)
+      }
+    }, [isVisible, isTeamChat, state.analyzing, activeKey, range, loadMap])
 
     const mutateTodo = useCallback(async (payload) => {
       if (readOnly || !activeSessionId) return false
@@ -979,14 +1016,55 @@ export function apply(ctx) {
     const openTodos = useMemo(() => allTodos.filter(item => !item.done), [allTodos])
     const doneTodos = useMemo(() => allTodos.filter(item => item.done), [allTodos])
 
+    const resolveTodoNode = useMemo(() => {
+      const byId = new Map(allNodes.map(node => [node.id, node]))
+      const byAnchor = new Map()
+      const bySession = new Map()
+      for (const node of allNodes) {
+        if (!node) continue
+        const sid = typeof node.sessionId === 'string' ? node.sessionId : ''
+        if (Number.isInteger(node.turn)) {
+          byAnchor.set(`${sid}\0${node.turn}`, node)
+          if (!bySession.has(sid)) bySession.set(sid, [])
+          bySession.get(sid).push(node)
+        }
+        if (typeof node.messageId === 'string' && node.messageId) {
+          byAnchor.set(`${sid}\0m:${node.messageId}`, node)
+        }
+      }
+      return (item) => {
+        if (!item || typeof item !== 'object') return null
+        const sid = typeof item.sessionId === 'string' ? item.sessionId : ''
+        if (typeof item.messageId === 'string' && item.messageId) {
+          const byMessage = byAnchor.get(`${sid}\0m:${item.messageId}`)
+          if (byMessage) return byMessage
+        }
+        if (Number.isInteger(item.turn)) {
+          const exact = byAnchor.get(`${sid}\0${item.turn}`)
+          if (exact) return exact
+          const sessionNodes = bySession.get(sid) ?? []
+          const ranged = sessionNodes.find(node => Number.isInteger(node.turn)
+            && item.turn >= node.turn
+            && (Number.isInteger(node.endTurn) ? item.turn <= node.endTurn : item.turn === node.turn))
+          if (ranged) return ranged
+        }
+        const direct = typeof item.nodeId === 'string' && item.nodeId ? byId.get(item.nodeId) : null
+        if (!direct) return null
+        if (sid && direct.sessionId && sid !== direct.sessionId) return null
+        if (Number.isInteger(item.turn) && Number.isInteger(direct.turn) && item.turn !== direct.turn) return null
+        return direct
+      }
+    }, [allNodes])
+
     const openTodoCountByNode = useMemo(() => {
       const counts = new Map()
       for (const item of openTodos) {
-        if (!item.nodeId) continue
-        counts.set(item.nodeId, (counts.get(item.nodeId) ?? 0) + 1)
+        const node = resolveTodoNode(item)
+        if (!node) continue
+        counts.set(node.id, (counts.get(node.id) ?? 0) + 1)
       }
       return counts
-    }, [openTodos])
+    }, [openTodos, resolveTodoNode])
 
     const { visibleNodes, hiddenCountByHead, branchSizes } = useMemo(
       () => applyBranchCollapse(allNodes, collapsedBranches),
@@ -1089,12 +1167,13 @@ export function apply(ctx) {
       const groupSessionIds = isGroup
         ? [...new Set([room?.sessionId, room?.id, ...(room?.ownParts ?? [])].filter(Boolean))]
         : undefined
+      const anchorRole = anchor.role === 'response' ? 'response' : anchor.role === 'prompt' ? 'prompt' : undefined
       const jumpSpec = {
         sessionId: targetSession,
         ...(Number.isInteger(anchor.turn) ? { turn: anchor.turn } : {}),
         ...(anchor.messageId ? { messageId: anchor.messageId } : {}),
         snippet: anchor.snippet ?? '',
-        role: anchor.role === 'response' ? 'response' : 'prompt',
+        ...(anchorRole ? { role: anchorRole } : {}),
         ...(isGroup ? { group: true, sessionIds: groupSessionIds } : {}),
       }
 
@@ -1128,7 +1207,7 @@ export function apply(ctx) {
           ...(Number.isInteger(anchor.turn) ? { turn: anchor.turn } : {}),
           ...(anchor.messageId ? { messageId: anchor.messageId } : {}),
           snippet: anchor.snippet ?? '',
-          role: anchor.role === 'response' ? 'response' : 'prompt',
+          ...(anchorRole ? { role: anchorRole } : {}),
           ...(isGroup ? { group: true, sessionIds: groupSessionIds } : {}),
         })
       } else if (typeof document !== 'undefined') {
@@ -1176,8 +1255,8 @@ export function apply(ctx) {
 
     const hasNodes = allNodes.length > 0
     const isAi = map?.mode === 'ai'
-    const filteredOpenTodos = todoFilterNodeId ? openTodos.filter(item => item.nodeId === todoFilterNodeId) : openTodos
-    const filteredDoneTodos = todoFilterNodeId ? doneTodos.filter(item => item.nodeId === todoFilterNodeId) : doneTodos
+    const filteredOpenTodos = todoFilterNodeId ? openTodos.filter(item => resolveTodoNode(item)?.id === todoFilterNodeId) : openTodos
+    const filteredDoneTodos = todoFilterNodeId ? doneTodos.filter(item => resolveTodoNode(item)?.id === todoFilterNodeId) : doneTodos
     const filterNode = todoFilterNodeId ? allNodes.find(n => n.id === todoFilterNodeId) : null
 
     const todoRowActions = (entry) => ({
@@ -1201,7 +1280,7 @@ export function apply(ctx) {
         source: entry.source,
         syncedRoomTodoId: entry.syncedRoomTodoId,
       }),
-      onJump: () => jumpToAnchor(entry, entry.nodeId),
+      onJump: () => jumpToAnchor(entry, resolveTodoNode(entry)?.id ?? null),
       onAsk: () => insertDraft(t('Follow up on: {text}', { text: entry.text })),
       onSyncRoom: () => void mutateTodo({
         action: 'sync-room',
@@ -1417,7 +1496,7 @@ export function apply(ctx) {
                                 isGroup,
                                 readOnly,
                                 busy: todoBusy,
-                                highlighted: todoFilterNodeId !== null && item.nodeId === todoFilterNodeId,
+                                highlighted: todoFilterNodeId !== null && resolveTodoNode(item)?.id === todoFilterNodeId,
                                 ...todoRowActions(item),
                               }))))
                         : null,

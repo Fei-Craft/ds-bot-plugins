@@ -473,3 +473,388 @@ test('legacy chat-map migration, onRoomDelete cleanup, post-load readOnly guard,
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('mergeTodos emits unique ids for edited room-synced items, clears dangling sync for all sources, and preserves AI source across live sync', () => {
+  // Edited user item diverged from the shared room text: must not emit a duplicate record with the same id.
+  const edited = mergeTodos(
+    [{ id: 'u_edit', text: 'Updated task', done: false, source: 'user', syncedRoomTodoId: 'r1', nodeId: 'n1', createdAt: 10, updatedAt: 20 }],
+    [{ text: 'Updated task', done: false, source: 'ai', nodeId: 'n1' }, { text: 'Old task', done: false, source: 'room' }],
+    { roomTodos: [{ id: 'r1', text: 'Old task', done: false }], now: 30 },
+  )
+  assert.equal(edited.visible.length, 1)
+  assert.equal(edited.visible[0].id, 'u_edit')
+  assert.equal(edited.visible[0].text, 'Updated task')
+  assert.equal(edited.visible[0].syncedRoomTodoId, 'r1')
+  assert.equal(edited.visible[0].source, 'user')
+
+  // External removal of a synced room todo must clear dangling syncedRoomTodoId for AI/heuristic items too.
+  const dangling = mergeTodos(
+    [{ id: 'ai_1', text: 'AI shared task', done: false, source: 'ai', syncedRoomTodoId: 'rt-gone', nodeId: 'n2' }],
+    [{ text: 'AI shared task', done: false, source: 'ai', syncedRoomTodoId: 'rt-gone', nodeId: 'n2' }],
+    { roomTodos: [], now: 40 },
+  )
+  assert.equal(dangling.visible.length, 1)
+  assert.equal(dangling.visible[0].id, 'ai_1')
+  assert.equal(dangling.visible[0].source, 'ai')
+  assert.equal(dangling.visible[0].syncedRoomTodoId, null)
+
+  // Live room sync keeps source ai + node anchor while taking authoritative room done state.
+  const liveSynced = mergeTodos(
+    [{ id: 'ai_2', text: 'AI linked task', done: false, source: 'ai', syncedRoomTodoId: 'rt-1', nodeId: 'n3' }],
+    [{ text: 'AI linked task', done: false, source: 'ai', nodeId: 'n3' }],
+    { roomTodos: [{ id: 'rt-1', text: 'AI linked task', done: true }], now: 50 },
+  )
+  assert.equal(liveSynced.visible.length, 1)
+  assert.equal(liveSynced.visible[0].id, 'ai_2')
+  assert.equal(liveSynced.visible[0].source, 'ai')
+  assert.equal(liveSynced.visible[0].nodeId, 'n3')
+  assert.equal(liveSynced.visible[0].done, true)
+  assert.equal(liveSynced.visible[0].syncedRoomTodoId, 'rt-1')
+})
+
+test('parseAiChatMap keeps origin partIndex/role across duplicate turn numbers in multiple parts', () => {
+  const turns = [
+    { turn: 1, partIndex: 0, sessionId: 'p0', isCurrentPart: false, prompt: '', response: 'Earlier bot reply', role: 'response', messageId: 'm0', snippet: 'Earlier bot reply' },
+    { turn: 1, partIndex: 1, sessionId: 'p1', isCurrentPart: true, prompt: 'Now question', response: 'Now answer', role: 'prompt', messageId: 'm1', snippet: 'Now question' },
+  ]
+  const parsed = parseAiChatMap(JSON.stringify({
+    origin: { title: 'Origin', summary: 'origin sum', turn: 1 },
+    branches: [{ id: 'main', label: 'Main', status: 'active' }],
+    nodes: [
+      { id: 'n1', title: 'Early', summary: 'early', kind: 'origin', status: 'done', branchId: 'main', parentId: null, turn: 1, partIndex: 0 },
+      { id: 'n2', title: 'Now', summary: 'now', kind: 'step', status: 'active', branchId: 'main', parentId: 'n1', turn: 1, partIndex: 1 },
+    ],
+    todos: [],
+  }), { scopeId: 'b1', scopeKind: 'bot', sessionId: 'p1', range: 'all', turns })
+  assert.ok(parsed)
+  assert.equal(parsed.origin.partIndex, 0)
+  assert.equal(parsed.origin.sessionId, 'p0')
+  assert.equal(parsed.origin.role, 'response')
+})
+
+test('group todo mutations reconcile live room state, reject room edits, avoid duplicate ids, keep duplicate-add state, and clear-done respects reopened room tasks', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-room-'))
+  try {
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map')
+    const roomTodos = [{ id: 'rt-1', text: 'Ship release', done: false }]
+    const room = { id: 'r1', name: 'Launch', sessionId: 'r1', todos: roomTodos }
+    let roomTodoSeq = 1
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: () => undefined,
+      roomOf: id => (id === 'r1' ? room : undefined),
+      partsOf: () => [{ sessionId: 'r1' }],
+      roomOwners: new Map([['r1', 'r1']]),
+      chatOwners: new Map(),
+      pastOwners: new Map(),
+      setRoomTodoDone: async (_roomId, id, done) => {
+        const item = roomTodos.find(todo => todo.id === id)
+        if (!item) throw Object.assign(new Error('That to-do is no longer on the list.'), { code: 'bot/not-found' })
+        item.done = done
+      },
+      addRoomTodo: async (_roomId, text) => {
+        roomTodoSeq += 1
+        const item = { id: `rt-new-${roomTodoSeq}`, text, done: false, createdAt: Date.now() }
+        roomTodos.push(item)
+        return item
+      },
+      removeRoomTodo: async (_roomId, id) => {
+        const idx = roomTodos.findIndex(todo => todo.id === id)
+        if (idx < 0) throw Object.assign(new Error('That to-do is no longer on the list.'), { code: 'bot/not-found' })
+        roomTodos.splice(idx, 1)
+      },
+    }
+    const service = createThreadMapService({
+      ctx: { sessionController: { page: async () => ({ records: [], hasMore: false }) } },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    // 1. Room-sourced to-do edits are rejected instead of silently reverting.
+    const read1 = await post({ action: 'read', payload: { sessionId: 'r1' } })
+    assert.equal(read1.status, 200)
+    const roomItem = read1.json.value.map.todos.find(item => item.syncedRoomTodoId === 'rt-1')
+    assert.ok(roomItem)
+    assert.equal(roomItem.source, 'room')
+    const editRoom = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'edit', id: roomItem.id, text: 'Hijacked' } })
+    assert.equal(editRoom.status, 400)
+    assert.match(editRoom.json.error.message, /Shared group to-dos cannot be edited here/)
+    assert.equal(roomTodos[0].text, 'Ship release')
+
+    // 2. Editing a room-synced local to-do unlinks it from the room item and never duplicates ids.
+    const addRes = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'add', text: 'Old task' } })
+    assert.equal(addRes.status, 200)
+    const added = addRes.json.value.todos.find(item => item.text === 'Old task')
+    assert.ok(added)
+    const syncRes = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'sync-room', id: added.id, text: added.text } })
+    assert.equal(syncRes.status, 200)
+    const synced = syncRes.json.value.todos.find(item => item.text === 'Old task')
+    assert.equal(synced.id, added.id)
+    assert.ok(synced.syncedRoomTodoId)
+    assert.equal(roomTodos.find(todo => todo.id === synced.syncedRoomTodoId)?.text, 'Old task')
+
+    const editRes = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'edit', id: added.id, text: 'Updated task' } })
+    assert.equal(editRes.status, 200)
+    const editTodos = editRes.json.value.todos
+    assert.equal(new Set(editTodos.map(item => item.id)).size, editTodos.length, 'response must not contain duplicate ids')
+    const edited = editTodos.filter(item => item.id === added.id)
+    assert.equal(edited.length, 1)
+    assert.equal(edited[0].text, 'Updated task')
+    assert.equal(edited[0].syncedRoomTodoId, null)
+    const oldRoomItem = editTodos.find(item => item.syncedRoomTodoId === synced.syncedRoomTodoId)
+    assert.ok(oldRoomItem)
+    assert.notEqual(oldRoomItem.id, added.id)
+    assert.equal(oldRoomItem.text, 'Old task')
+    const disk = JSON.parse(await readFile(join(pluginDataDir, chatMapFile('r1')), 'utf8'))
+    const diskIds = disk.todos.filter(item => item?.dismissed !== true).map(item => item.id)
+    assert.equal(new Set(diskIds).size, diskIds.length, 'persisted store must not contain duplicate ids')
+
+    // 3. Toggle without explicit done uses live room state, not stale local state.
+    const read2 = await post({ action: 'read', payload: { sessionId: 'r1' } })
+    const rt1Item = read2.json.value.map.todos.find(item => item.syncedRoomTodoId === 'rt-1')
+    assert.ok(rt1Item)
+    const markDone = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'toggle', id: rt1Item.id, text: rt1Item.text, source: 'room', syncedRoomTodoId: 'rt-1', done: true } })
+    assert.equal(markDone.status, 200)
+    assert.equal(roomTodos.find(todo => todo.id === 'rt-1').done, true)
+    const doneItem = markDone.json.value.todos.find(item => item.syncedRoomTodoId === 'rt-1')
+    const toggleNoDone = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'toggle', id: doneItem.id, text: doneItem.text, source: 'room', syncedRoomTodoId: 'rt-1' } })
+    assert.equal(toggleNoDone.status, 200)
+    assert.equal(roomTodos.find(todo => todo.id === 'rt-1').done, false)
+    assert.equal(toggleNoDone.json.value.todos.find(item => item.syncedRoomTodoId === 'rt-1').done, false)
+
+    // 4. clear-done must not delete a shared room task that was reopened externally (stale local done=true).
+    const reopenAdd = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'add', text: 'Reopen task' } })
+    const reopenItem = reopenAdd.json.value.todos.find(item => item.text === 'Reopen task')
+    const reopenSync = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'sync-room', id: reopenItem.id, text: reopenItem.text } })
+    const reopenSynced = reopenSync.json.value.todos.find(item => item.text === 'Reopen task')
+    const reopenRoomTodoId = reopenSynced.syncedRoomTodoId
+    assert.ok(reopenRoomTodoId)
+    const reopenDone = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'toggle', id: reopenSynced.id, text: reopenSynced.text, source: reopenSynced.source, syncedRoomTodoId: reopenRoomTodoId, done: true } })
+    assert.equal(reopenDone.status, 200)
+    assert.equal(roomTodos.find(todo => todo.id === reopenRoomTodoId).done, true)
+    roomTodos.find(todo => todo.id === reopenRoomTodoId).done = false
+    const clearDone = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'clear-done' } })
+    assert.equal(clearDone.status, 200)
+    const reopenedAfter = clearDone.json.value.todos.find(item => item.id === reopenSynced.id)
+    assert.ok(reopenedAfter, 'reopened room task must survive clear-done')
+    assert.equal(reopenedAfter.done, false)
+    assert.ok(roomTodos.some(todo => todo.id === reopenRoomTodoId), 'reopened room todo must not be removed')
+
+    // 5. Adding the same text again keeps the existing item's done/sync state instead of shadowing it.
+    const reopenDoneAgain = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'toggle', id: reopenSynced.id, text: reopenSynced.text, source: reopenSynced.source, syncedRoomTodoId: reopenRoomTodoId, done: true } })
+    assert.equal(reopenDoneAgain.status, 200)
+    const dupAdd = await post({ action: 'todo', payload: { sessionId: 'r1', action: 'add', text: 'Reopen task' } })
+    assert.equal(dupAdd.status, 200)
+    const dupMatches = dupAdd.json.value.todos.filter(item => item.text === 'Reopen task')
+    assert.equal(dupMatches.length, 1)
+    assert.equal(dupMatches[0].id, reopenSynced.id)
+    assert.equal(dupMatches[0].done, true)
+    assert.equal(dupMatches[0].syncedRoomTodoId, reopenRoomTodoId)
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('heuristic to-dos survive mutations, clear-done suppresses them via tombstones, and fallback events read event.data.content', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-heur-'))
+  try {
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map')
+    const events = [
+      { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 1000 },
+      { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Please handle these' }] }, time: 1001 },
+      { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: '- [ ] Heuristic task\n- [x] Done heuristic' }] }, time: 1002 },
+      { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 1003 },
+    ]
+    const bot = { id: 'b1', name: 'Chief', sessionId: 'b1', parts: ['b1'] }
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: id => (id === 'b1' ? bot : undefined),
+      roomOf: () => undefined,
+      partsOf: () => [{ sessionId: 'b1' }],
+      chatOwners: new Map([['b1', 'b1']]),
+      roomOwners: new Map(),
+      pastOwners: new Map(),
+    }
+    const service = createThreadMapService({
+      ctx: {
+        sessionController: {
+          page: async ({ address, beforeSeq }) => {
+            if (beforeSeq !== undefined) return { records: [], hasMore: false }
+            const list = address?.sessionId === 'b1' ? events : []
+            return { records: list.map(event => ({ event })), hasMore: false }
+          },
+        },
+      },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    // Fallback parser reads event.data.content and surfaces heuristic checklist items.
+    const initial = await post({ action: 'read', payload: { sessionId: 'b1' } })
+    assert.equal(initial.status, 200)
+    assert.equal(initial.json.value.map.nodes.length, 1)
+    const initialTodos = initial.json.value.map.todos
+    assert.ok(initialTodos.some(item => item.text === 'Heuristic task' && item.done === false))
+    assert.ok(initialTodos.some(item => item.text === 'Done heuristic' && item.done === true))
+
+    // Adding a manual to-do must not wipe heuristic items from the response.
+    const addRes = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'add', text: 'Manual task' } })
+    assert.equal(addRes.status, 200)
+    const addTexts = addRes.json.value.todos.map(item => item.text)
+    assert.ok(addTexts.includes('Manual task'))
+    assert.ok(addTexts.includes('Heuristic task'))
+    assert.ok(addTexts.includes('Done heuristic'))
+
+    // clear-done removes the completed heuristic item and tombstones it across refreshes.
+    const clearRes = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'clear-done' } })
+    assert.equal(clearRes.status, 200)
+    const clearTexts = clearRes.json.value.todos.map(item => item.text)
+    assert.ok(clearTexts.includes('Heuristic task'))
+    assert.ok(clearTexts.includes('Manual task'))
+    assert.equal(clearTexts.includes('Done heuristic'), false)
+    const readAfter = await post({ action: 'read', payload: { sessionId: 'b1' } })
+    const afterTexts = readAfter.json.value.map.todos.map(item => item.text)
+    assert.ok(afterTexts.includes('Heuristic task'))
+    assert.equal(afterTexts.includes('Done heuristic'), false)
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('current-range analysis preserves open AI to-dos from earlier parts and readMap drops a stale AI timeline after switching to a new part', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-parts-'))
+  try {
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map')
+    await mkdir(pluginDataDir, { recursive: true })
+    await writeFile(join(pluginDataDir, chatMapFile('b1')), JSON.stringify({
+      version: 1,
+      maps: {},
+      todos: [{
+        id: 'ai_old', text: 'Old part AI task', done: false, source: 'ai', nodeId: 'n0', turn: 2,
+        sessionId: 'b1a', snippet: '', createdAt: 1, updatedAt: 1,
+      }],
+    }), 'utf8')
+    const eventsByPart = {
+      b1b: [
+        { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 1000 },
+        { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Current part question' }] }, time: 1001 },
+        { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: 'Current part answer' }] }, time: 1002 },
+        { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 1003 },
+      ],
+      b1c: [
+        { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 2000 },
+        { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Newest part question' }] }, time: 2001 },
+        { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: 'Newest part answer' }] }, time: 2002 },
+        { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 2003 },
+      ],
+    }
+    const allParts = ['b1a', 'b1b', 'b1c']
+    const parts = ['b1a', 'b1b']
+    let currentPart = 'b1b'
+    const bot = {
+      id: 'b1',
+      name: 'Chief',
+      get sessionId() { return currentPart },
+      get parts() { return parts },
+    }
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: id => (id === 'b1' || allParts.includes(id) ? bot : undefined),
+      roomOf: () => undefined,
+      partsOf: () => parts.map(sessionId => ({ sessionId })),
+      chatOwners: new Map([['b1', 'b1']]),
+      roomOwners: new Map(),
+      pastOwners: new Map(),
+      defaultModel: async () => 'test/model',
+      isLocalAgentRoute: () => false,
+      assembleLlm: async () => ({
+        finish: { kind: 'stop' },
+        blocks: () => [{
+          type: 'text',
+          text: JSON.stringify({
+            origin: { title: 'Current goal', summary: 'Current summary', turn: 1 },
+            branches: [{ id: 'main', label: 'Main', status: 'active' }],
+            nodes: [{
+              id: 'n1', title: 'Current step', summary: 'Step summary', kind: 'origin', status: 'active',
+              branchId: 'main', parentId: null, turn: 1, partIndex: 1,
+            }],
+            todos: [{ text: 'Current AI task', done: false, nodeId: 'n1', turn: 1 }],
+          }),
+        }],
+      }),
+    }
+    const service = createThreadMapService({
+      ctx: {
+        sessionController: {
+          page: async ({ address, beforeSeq }) => {
+            if (beforeSeq !== undefined) return { records: [], hasMore: false }
+            const list = eventsByPart[address?.sessionId] ?? []
+            return { records: list.map(event => ({ event })), hasMore: false }
+          },
+        },
+      },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    const analyzeRes = await post({ action: 'analyze', payload: { sessionId: 'b1b', range: 'current' } })
+    assert.equal(analyzeRes.status, 200)
+    const analyzeTexts = analyzeRes.json.value.map.todos.map(item => item.text)
+    assert.ok(analyzeTexts.includes('Current AI task'))
+    assert.ok(analyzeTexts.includes('Old part AI task'), 'earlier-part open AI to-do must be preserved')
+
+    const readSamePart = await post({ action: 'read', payload: { sessionId: 'b1b', range: 'current' } })
+    assert.equal(readSamePart.status, 200)
+    assert.equal(readSamePart.json.value.map.mode, 'ai')
+    assert.ok(readSamePart.json.value.map.todos.some(item => item.text === 'Old part AI task'))
+
+    parts.push('b1c')
+    currentPart = 'b1c'
+    const readNewPart = await post({ action: 'read', payload: { sessionId: 'b1c', range: 'current' } })
+    assert.equal(readNewPart.status, 200)
+    assert.equal(readNewPart.json.value.map.mode, 'heuristic')
+    assert.equal(readNewPart.json.value.map.nodes.some(node => node.title === 'Current step'), false)
+    assert.ok(readNewPart.json.value.map.nodes.length > 0)
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

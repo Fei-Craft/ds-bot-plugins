@@ -17,3 +17,5 @@ jobs:
         run: npm run validate
       - name: Test registry validation scripts
         run: node --test scripts/build-registry.test.mjs
+      - name: Test plugins
+        run: node --test plugins/*/test/*.test.mjs

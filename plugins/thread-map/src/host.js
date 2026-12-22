@@ -204,10 +204,10 @@ function itemsFromFallbackEvents(events, redact, seedTurn) {
       continue
     }
     if (event.type === 'user/message') {
-      const text = redact(rawEventText(event.data?.message?.content ?? event.data?.text ?? ''))
+      const text = redact(rawEventText(event.data?.message?.content ?? event.data?.content ?? event.data?.text ?? ''))
       if (text) out.push({ kind: 'user', text, turn: Number.isInteger(event.data?.turn) ? event.data.turn : turn, time: event.time, seq: event.seq })
     } else if (event.type === 'assistant/message') {
-      const text = redact(rawEventText(event.data?.message?.content ?? event.data?.text ?? ''))
+      const text = redact(rawEventText(event.data?.message?.content ?? event.data?.content ?? event.data?.text ?? ''))
       if (text) out.push({ kind: 'bot', text, turn: Number.isInteger(event.data?.turn) ? event.data.turn : turn, time: event.time, seq: event.seq })
     }
   }
@@ -684,6 +684,10 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
     const picked = range === 'all'
       ? normalizedParts.slice(-MAX_PARTS_ALL)
       : [normalizedParts.at(-1)]
+    const currentPart = picked.at(-1) ?? normalizedParts.at(-1) ?? { sessionId: scope.sessionId }
+    const currentSessionId = typeof currentPart?.sessionId === 'string' && currentPart.sessionId
+      ? currentPart.sessionId
+      : scope.sessionId
     const offset = normalizedParts.length - picked.length
     const botNameOf = id => (typeof id === 'string' ? rt.botOf?.(id)?.name : null) ?? null
     const turns = []
@@ -723,6 +727,7 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       hasEarlierParts,
       partCount: normalizedParts.length,
       truncated,
+      currentSessionId,
     }
   }
 
@@ -858,7 +863,13 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
     ])
     const roomTodos = roomTodosOf(scope.room, scope.sessionId)
     const saved = store?.maps?.[range]
-    if (saved && saved.mode === 'ai' && Array.isArray(saved.nodes) && saved.nodes.length > 0 && loaded.turns.length > 0) {
+    const analyzedPart = typeof saved?.partSessionId === 'string' && saved.partSessionId
+      ? saved.partSessionId
+      : (typeof saved?.sessionId === 'string' && saved.sessionId ? saved.sessionId : null)
+    const savedMatchesCurrentPart = range === 'all'
+      || !analyzedPart
+      || analyzedPart === (loaded.currentSessionId ?? scope.sessionId)
+    if (savedMatchesCurrentPart && saved && saved.mode === 'ai' && Array.isArray(saved.nodes) && saved.nodes.length > 0 && loaded.turns.length > 0) {
       // Refresh room todo sync & live session flags while preserving ALL stored open AI/manual to-dos.
       const rawExisting = Array.isArray(store.todos) ? store.todos : (saved.todos ?? [])
       const existingList = rawExisting.map(item => sanitizeTodo(scope.sessionId, item))
@@ -1004,8 +1015,32 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
           const latestRoomTodos = roomTodosOf(latestRoom, scope.sessionId)
           // Re-merge with latest store and fresh room to-dos so user edits made while the LLM ran are never lost.
           const latestExisting = (latestStore.todos ?? []).map(item => sanitizeTodo(scope.sessionId, item))
-          const reMerged = mergeTodos(latestExisting, aiExtracted, { roomTodos: latestRoomTodos })
-          const nextMap = { ...toSave, todos: reMerged.visible }
+          const coveredPartSessions = new Set(loaded.turns.map(turn => turn?.sessionId).filter(sid => typeof sid === 'string' && sid))
+          const coveredTurnKeys = new Set()
+          for (const turn of loaded.turns) {
+            if (typeof turn?.sessionId === 'string' && Number.isInteger(turn.turn)) {
+              coveredTurnKeys.add(`${turn.sessionId}:${turn.turn}`)
+            }
+          }
+          const isCoveredByAnalysis = (item) => {
+            const sid = typeof item?.sessionId === 'string' && item.sessionId ? item.sessionId : null
+            if (!sid || !coveredPartSessions.has(sid)) return false
+            if (!Number.isInteger(item.turn)) return true
+            return coveredTurnKeys.has(`${sid}:${item.turn}`)
+          }
+          // Preserve open AI/heuristic to-dos anchored outside the analyzed part range
+          // (e.g. earlier parts when analyzing `current`, or parts dropped by truncation).
+          const preservedOutside = latestExisting.filter(item => (
+            item && item.dismissed !== true && item.done !== true
+            && item.source !== 'user' && item.source !== 'room'
+            && !isCoveredByAnalysis(item)
+          ))
+          const reMerged = mergeTodos(latestExisting, [...aiExtracted, ...preservedOutside], { roomTodos: latestRoomTodos })
+          const nextMap = {
+            ...toSave,
+            partSessionId: loaded.currentSessionId ?? null,
+            todos: reMerged.visible,
+          }
           const nextStore = {
             version: CHAT_MAP_VERSION,
             maps: { ...(latestStore.maps ?? {}), [range]: nextMap },
@@ -1072,9 +1107,10 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       const currentRoom = scope.scopeKind === 'room' ? rt.roomOf?.(scope.scopeId) : null
       const roomTodos = roomTodosOf(currentRoom, scope.sessionId)
       const store = (await readStore(scope.scopeId)) ?? { version: CHAT_MAP_VERSION, maps: {}, todos: [] }
-      // Seed store todos from current heuristic map when user first interacts before AI analysis.
       let list = Array.isArray(store.todos) ? store.todos.map(item => sanitizeTodo(scope.sessionId, item)) : []
-      if (list.length === 0 && action !== 'add') {
+      // Rebuild the same reconciled list the read path shows whenever the active range has no
+      // saved AI map yet, so heuristic to-dos never vanish on mutations and clear-done sees them.
+      if (store.maps?.[range]?.mode !== 'ai') {
         const loaded = await loadTurns(scope, range, signal)
         const seed = buildHeuristicMap({
           scopeId: scope.scopeId,
@@ -1082,13 +1118,20 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
           sessionId: scope.sessionId,
           range,
           turns: loaded.turns,
-          existingTodos: [],
+          existingTodos: list,
           roomTodos,
           hasEarlierParts: loaded.hasEarlierParts,
         })
         list = [...(seed._storedTodos ?? seed.todos)].map(item => sanitizeTodo(scope.sessionId, item))
       }
       const now = Date.now()
+      // Reconcile stored done/sync state against live shared room to-dos before mutating.
+      if (currentRoom) {
+        const visibleBefore = visibleTodosOf(list)
+        const keptNonUser = visibleBefore.filter(item => item.source !== 'user' && item.source !== 'room')
+        const reconciledBefore = mergeTodos(list, keptNonUser, { roomTodos, now })
+        list = reconciledBefore.stored.map(item => sanitizeTodo(scope.sessionId, item))
+      }
       const assertCapacity = () => {
         if (visibleTodosOf(list).length >= MAX_TODOS) {
           throw invalid(`To-do list holds at most ${MAX_TODOS} items.`)
@@ -1099,25 +1142,34 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       if (action === 'add') {
         const text = clipText(redactText(scope.sessionId, String(body.text ?? '')), 180)
         if (!text) throw invalid('To-do text cannot be empty.')
-        assertCapacity()
         const fpHash = fingerprintHash(text)
+        const fp = normalizeFingerprint(text)
         // Remove any tombstone for the exact text the user is deliberately adding back.
         list = list.filter(item => !(item?.dismissed === true && tombstoneHashOf(item) === fpHash))
-        const item = {
-          id: `u_${randomUUID().slice(0, 10)}`,
-          text,
-          done: false,
-          source: 'user',
-          nodeId: typeof body.nodeId === 'string' && body.nodeId ? body.nodeId.slice(0, MAX_TODO_ID_LEN) : null,
-          turn: Number.isInteger(body.turn) ? body.turn : null,
-          sessionId: typeof body.anchorSessionId === 'string' && body.anchorSessionId ? body.anchorSessionId.slice(0, 128) : scope.sessionId,
-          messageId: typeof body.messageId === 'string' && body.messageId ? body.messageId.slice(0, 128) : null,
-          snippet: clipText(redactText(scope.sessionId, String(body.snippet ?? '')), 120),
-          syncedRoomTodoId: null,
-          createdAt: now,
-          updatedAt: now,
+        const existingIdx = list.findIndex(item => (
+          item?.dismissed !== true && typeof item.text === 'string' && normalizeFingerprint(item.text) === fp
+        ))
+        if (existingIdx >= 0) {
+          // Keep the existing item's done/sync/anchor state instead of unshifting a duplicate that shadows it.
+          list[existingIdx] = { ...list[existingIdx], updatedAt: now }
+        } else {
+          assertCapacity()
+          const item = {
+            id: `u_${randomUUID().slice(0, 10)}`,
+            text,
+            done: false,
+            source: 'user',
+            nodeId: typeof body.nodeId === 'string' && body.nodeId ? body.nodeId.slice(0, MAX_TODO_ID_LEN) : null,
+            turn: Number.isInteger(body.turn) ? body.turn : null,
+            sessionId: typeof body.anchorSessionId === 'string' && body.anchorSessionId ? body.anchorSessionId.slice(0, 128) : scope.sessionId,
+            messageId: typeof body.messageId === 'string' && body.messageId ? body.messageId.slice(0, 128) : null,
+            snippet: clipText(redactText(scope.sessionId, String(body.snippet ?? '')), 120),
+            syncedRoomTodoId: null,
+            createdAt: now,
+            updatedAt: now,
+          }
+          list.unshift(item)
         }
-        list.unshift(item)
       } else if (action === 'toggle') {
         let idx = list.findIndex(item => item?.id === safeId && item.dismissed !== true)
         if (idx < 0 && typeof body.text === 'string' && body.text.trim()) {
@@ -1145,9 +1197,13 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
           }
         }
         if (idx < 0) throw notFound('To-do item not found.')
-        const nextDone = typeof body.done === 'boolean' ? body.done : !list[idx].done
         const roomTodoId = validRoomTodoId(currentRoom, list[idx].syncedRoomTodoId)
           ?? (list[idx].source === 'room' ? (findRoomTodoByText(currentRoom, scope.sessionId, list[idx].text)?.id ?? null) : null)
+        const liveRoomTodo = roomTodoId
+          ? (currentRoom?.todos ?? []).find(item => item?.id === roomTodoId)
+          : null
+        const effectiveDone = liveRoomTodo ? liveRoomTodo.done === true : list[idx].done === true
+        const nextDone = typeof body.done === 'boolean' ? body.done : !effectiveDone
         // Update shared room.todos first so a save/lease failure aborts without diverging local state.
         if (currentRoom && roomTodoId && typeof rt.setRoomTodoDone === 'function') {
           await rt.setRoomTodoDone(currentRoom.id, roomTodoId, nextDone)
@@ -1158,7 +1214,23 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
         if (!text) throw invalid('To-do text cannot be empty.')
         const idx = list.findIndex(item => item?.id === safeId && item.dismissed !== true)
         if (idx < 0) throw notFound('To-do item not found.')
-        list[idx] = { ...list[idx], text, source: list[idx].source === 'room' ? 'room' : 'user', updatedAt: now }
+        const target = list[idx]
+        if (target.source === 'room') throw invalid('Shared group to-dos cannot be edited here.')
+        const liveSyncedId = validRoomTodoId(currentRoom, target.syncedRoomTodoId)
+        const liveRoomTodo = liveSyncedId
+          ? (currentRoom?.todos ?? []).find(item => item?.id === liveSyncedId)
+          : null
+        const liveText = liveRoomTodo && typeof liveRoomTodo.text === 'string'
+          ? redactText(scope.sessionId, liveRoomTodo.text)
+          : null
+        const diverges = !liveSyncedId || liveText === null || normalizeFingerprint(liveText) !== normalizeFingerprint(text)
+        list[idx] = {
+          ...target,
+          text,
+          source: 'user',
+          syncedRoomTodoId: diverges ? null : liveSyncedId,
+          updatedAt: now,
+        }
       } else if (action === 'remove') {
         const idx = list.findIndex(item => item?.id === safeId && item.dismissed !== true)
         const fallbackText = typeof body.text === 'string' ? clipText(redactText(scope.sessionId, body.text), 180) : ''
@@ -1201,9 +1273,13 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
         const pendingTombstones = []
         for (const item of list) {
           if (!item || item.dismissed === true) continue
-          if (item.done === true) {
-            const roomTodoId = validRoomTodoId(currentRoom, item.syncedRoomTodoId)
-              ?? (item.source === 'room' ? (findRoomTodoByText(currentRoom, scope.sessionId, item.text)?.id ?? null) : null)
+          const roomTodoId = validRoomTodoId(currentRoom, item.syncedRoomTodoId)
+            ?? (item.source === 'room' ? (findRoomTodoByText(currentRoom, scope.sessionId, item.text)?.id ?? null) : null)
+          const liveRoomTodo = roomTodoId
+            ? (currentRoom?.todos ?? []).find(rtItem => rtItem?.id === roomTodoId)
+            : null
+          const isDone = liveRoomTodo ? liveRoomTodo.done === true : item.done === true
+          if (isDone) {
             if (roomTodoId) roomIdsToRemove.add(roomTodoId)
             if (item.source !== 'user') {
               const tomb = makeTombstone(item.id, item.text, now)
@@ -1211,7 +1287,7 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
             }
             continue
           }
-          active.push(item)
+          active.push(liveRoomTodo ? { ...item, done: liveRoomTodo.done === true } : item)
         }
         for (const rtItem of Array.isArray(currentRoom?.todos) ? currentRoom.todos : []) {
           if (!rtItem || rtItem.done !== true) continue

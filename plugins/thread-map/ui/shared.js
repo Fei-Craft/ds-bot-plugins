@@ -320,32 +320,6 @@ export function mergeTodos(existingTodos = [], extracted = [], { roomTodos = [],
     if (fp && !prevByFp.has(fp)) prevByFp.set(fp, normalized)
   }
 
-  const out = []
-  const seenFp = new Set()
-
-  const addEntry = (entry) => {
-    const text = clipText(entry?.text, 180)
-    const fp = normalizeFingerprint(text)
-    if (!fp || seenFp.has(fp)) return
-    if (entry.source !== 'user' && entry.source !== 'room' && dismissedByHash.has(fingerprintHash(text))) return
-    const prev = (entry.syncedRoomTodoId ? prevByRoomId.get(entry.syncedRoomTodoId) : undefined) ?? prevByFp.get(fp)
-    seenFp.add(fp)
-    out.push({
-      id: prev?.id ?? (typeof entry.id === 'string' && entry.id ? entry.id : makeTodoId(entry.source === 'room' ? 'rt' : 'td', fp, out.length)),
-      text: prev?.source === 'user' ? prev.text : text,
-      done: (entry.source === 'room' || entry._roomSynced === true) ? entry.done === true : (prev ? prev.done : entry.done === true),
-      source: prev?.source === 'user' ? 'user' : (VALID_TODO_SOURCES.has(entry.source) ? entry.source : 'heuristic'),
-      nodeId: entry.nodeId ?? prev?.nodeId ?? null,
-      turn: Number.isInteger(entry.turn) ? entry.turn : (prev?.turn ?? null),
-      sessionId: entry.sessionId ?? prev?.sessionId ?? null,
-      messageId: entry.messageId ?? prev?.messageId ?? null,
-      snippet: clipText(entry.snippet || prev?.snippet || '', 120),
-      syncedRoomTodoId: entry._clearRoomSync === true ? null : (entry.syncedRoomTodoId ?? prev?.syncedRoomTodoId ?? null),
-      createdAt: prev?.createdAt ?? now,
-      updatedAt: prev?.updatedAt ?? now,
-    })
-  }
-
   const hasRoomTodos = Array.isArray(roomTodos)
   const roomById = new Map()
   const roomByFp = new Map()
@@ -356,6 +330,54 @@ export function mergeTodos(existingTodos = [], extracted = [], { roomTodos = [],
       if (typeof rtItem.id === 'string' && rtItem.id) roomById.set(rtItem.id, rtItem)
       if (rtFp && !roomByFp.has(rtFp)) roomByFp.set(rtFp, rtItem)
     }
+  }
+
+  const out = []
+  const seenFp = new Set()
+  const seenIds = new Set()
+  const seenRoomIds = new Set()
+
+  const addEntry = (entry) => {
+    const text = clipText(entry?.text, 180)
+    const fp = normalizeFingerprint(text)
+    if (!fp) return
+    const source = VALID_TODO_SOURCES.has(entry.source) ? entry.source : 'heuristic'
+    if (source !== 'user' && source !== 'room' && dismissedByHash.has(fingerprintHash(text))) return
+    const prev = (entry.syncedRoomTodoId ? prevByRoomId.get(entry.syncedRoomTodoId) : undefined) ?? prevByFp.get(fp)
+    const resolvedText = prev?.source === 'user' ? prev.text : text
+    const resolvedFp = normalizeFingerprint(resolvedText)
+    if (!resolvedFp) return
+    const resolvedId = prev?.id ?? (typeof entry.id === 'string' && entry.id ? entry.id : null)
+    let syncedRoomTodoId = entry._clearRoomSync === true ? null : (entry.syncedRoomTodoId ?? prev?.syncedRoomTodoId ?? null)
+    if (hasRoomTodos && syncedRoomTodoId && !roomById.has(syncedRoomTodoId)) syncedRoomTodoId = null
+    const alreadySeen = seenFp.has(resolvedFp)
+      || (resolvedId && seenIds.has(resolvedId))
+      || (entry.syncedRoomTodoId && seenRoomIds.has(entry.syncedRoomTodoId))
+      || (syncedRoomTodoId && seenRoomIds.has(syncedRoomTodoId))
+    if (alreadySeen) {
+      // Suppress shadowed raw text (e.g. the stale room text behind an edited user item).
+      if (!seenFp.has(fp)) seenFp.add(fp)
+      return
+    }
+    seenFp.add(resolvedFp)
+    if (resolvedId) seenIds.add(resolvedId)
+    if (syncedRoomTodoId) seenRoomIds.add(syncedRoomTodoId)
+    out.push({
+      id: resolvedId ?? makeTodoId(source === 'room' ? 'rt' : 'td', resolvedFp, out.length),
+      text: resolvedText,
+      done: (entry.source === 'room' || entry._roomSynced === true) ? entry.done === true : (prev ? prev.done : entry.done === true),
+      source: prev
+        ? (prev.source === 'user' ? 'user' : (prev.source !== 'room' ? prev.source : source))
+        : source,
+      nodeId: entry.nodeId ?? prev?.nodeId ?? null,
+      turn: Number.isInteger(entry.turn) ? entry.turn : (prev?.turn ?? null),
+      sessionId: entry.sessionId ?? prev?.sessionId ?? null,
+      messageId: entry.messageId ?? prev?.messageId ?? null,
+      snippet: clipText(entry.snippet || prev?.snippet || '', 120),
+      syncedRoomTodoId,
+      createdAt: prev?.createdAt ?? now,
+      updatedAt: prev?.updatedAt ?? now,
+    })
   }
 
   // Keep user-created items first so manual notes are never dropped on budget caps.
@@ -407,8 +429,8 @@ export function mergeTodos(existingTodos = [], extracted = [], { roomTodos = [],
     if (!fp || seenFp.has(fp)) continue
     const normalized = prevByFp.get(fp)
     if (!normalized) continue
-    seenFp.add(fp)
-    out.push(normalized)
+    if (seenIds.has(normalized.id)) continue
+    addEntry(normalized)
   }
 
   const tombstones = [...dismissedByHash.values()].slice(-MAX_DISMISSED)
@@ -859,6 +881,8 @@ export function buildHeuristicMap({
         turn: first.turn,
         sessionId: first.sessionId,
         messageId: first.messageId,
+        role: first.role === 'response' ? 'response' : 'prompt',
+        partIndex: Number.isInteger(first.partIndex) ? first.partIndex : 0,
         snippet: first.snippet,
       }
     : null
@@ -1167,7 +1191,11 @@ export function parseAiChatMap(rawText, {
   const first = nodes[0]
   const rawOrigin = parsed.origin && typeof parsed.origin === 'object' ? parsed.origin : {}
   const parsedOriginTurn = toOptionalInt(rawOrigin.turn)
-  const originTurn = matchRealTurn(ordered, parsedOriginTurn ?? first.turn, null) ?? ordered[0]
+  const parsedOriginPart = toOptionalInt(rawOrigin.partIndex)
+  const originPartIndex = parsedOriginPart !== null
+    ? parsedOriginPart
+    : (Number.isInteger(first.partIndex) ? first.partIndex : null)
+  const originTurn = matchRealTurn(ordered, parsedOriginTurn ?? first.turn, originPartIndex) ?? ordered[0]
   const origin = {
     title: clipText(rawOrigin.title || first.title, 96),
     summary: clipText(rawOrigin.summary || first.summary || cleanSentence(originTurn?.prompt || '', 200) || first.title, 220),
@@ -1175,6 +1203,8 @@ export function parseAiChatMap(rawText, {
     turn: Number.isInteger(originTurn?.turn) ? originTurn.turn : first.turn,
     sessionId: typeof originTurn?.sessionId === 'string' ? originTurn.sessionId : first.sessionId,
     messageId: typeof originTurn?.messageId === 'string' && originTurn.messageId ? originTurn.messageId : first.messageId,
+    role: originTurn?.role === 'response' ? 'response' : 'prompt',
+    partIndex: Number.isInteger(originTurn?.partIndex) ? originTurn.partIndex : (originPartIndex ?? 0),
     snippet: clipText(originTurn?.snippet || first.snippet || '', 120),
   }
 
