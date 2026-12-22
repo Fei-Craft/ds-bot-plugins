@@ -1505,6 +1505,14 @@ export function countBranchSizes(nodes = []) {
   return counts
 }
 
+export function currentPartOf(bot) {
+  if (!bot) return ''
+  if (typeof bot.sessionId === 'string' && bot.sessionId) return bot.sessionId
+  if (typeof bot.id === 'string' && bot.id) return bot.id
+  const parts = Array.isArray(bot.parts) ? bot.parts : []
+  return parts.length > 0 && typeof parts[parts.length - 1] === 'string' ? parts[parts.length - 1] : ''
+}
+
 /**
  * Resolve which milestone node owns a to-do item.
  * Prefers the item's explicit `nodeId` whenever it is consistent with the item's session and

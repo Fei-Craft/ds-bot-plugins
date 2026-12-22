@@ -1088,3 +1088,14 @@ test('createTodoNodeResolver honors explicit nodeId when multiple milestones sha
     'inconsistent nodeId for a different turn should fall back to matching anchor',
   )
 })
+
+test('currentPartOf prefers live bot.sessionId over archived bot.parts segments', async () => {
+  const { currentPartOf } = await import('../ui/shared.js')
+  assert.equal(
+    currentPartOf({ id: 'b1', sessionId: 'b1_part3', parts: ['b1_part1', 'b1_part2'] }),
+    'b1_part3',
+  )
+  assert.equal(currentPartOf({ id: 'b1', parts: ['b1_part1'] }), 'b1')
+  assert.equal(currentPartOf({ parts: ['b1_part1', 'b1_part2'] }), 'b1_part2')
+  assert.equal(currentPartOf(null), '')
+})

@@ -1,7 +1,7 @@
 // DS Bot Side App / Mini App UI plugin for Thread Map.
 // Registers into `sidebar.right.pane.tab` (`teamOnly: true`), so it appears ONLY inside
 // the right sidebar `+` menu and opens as a native, closable tab inside `BotPanel`.
-import { applyBranchCollapse, computeFlowGraph, createTodoNodeResolver, lineageOf } from './shared.js'
+import { applyBranchCollapse, computeFlowGraph, createTodoNodeResolver, currentPartOf, lineageOf } from './shared.js'
 
 const ROUTE = '/api/dsbot-thread-map'
 const HIGHLIGHT_CLASS = 'bt-message-jump'
@@ -98,13 +98,6 @@ async function postAction(action, payload, signal) {
     throw Object.assign(new Error(msg), { code, status: res.status })
   }
   return data?.value
-}
-
-function currentPartOf(bot) {
-  if (!bot) return ''
-  const parts = Array.isArray(bot.parts) ? bot.parts : []
-  if (parts.length > 0) return parts[parts.length - 1]
-  return bot.sessionId ?? bot.id ?? ''
 }
 
 function turnOutlineOf(sessions, sessionId) {
