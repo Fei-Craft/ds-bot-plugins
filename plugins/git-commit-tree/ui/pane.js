@@ -190,6 +190,11 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
       let alive = true
       setLoading(true)
       setListError('')
+      // A page read from the start replaces the list, so the old window's offset no
+      // longer describes it: a load more that ran against it would append a page from
+      // far below the new first page and skip everything in between.
+      setHasMore(false)
+      setOffset(0)
       fetchPage(0, PAGE_LIMIT)
         .then((answer) => {
           if (!alive) return
@@ -251,9 +256,16 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
       return () => { alive = false }
     }, [call, selected, session, root, repoSession, detailToken])
 
+    // The list this button is drawn for. A button left over from a list that has since
+    // been replaced keeps the old value, so it cannot read a page at that list's offset.
+    const listEpoch = epoch.current
     const loadMore = useCallback(async () => {
-      if (!root || loadingMore || !hasMore) return
-      const mine = epoch.current
+      // While a first page is being read there is no next page of this list yet.
+      if (!root || loadingMore || loading || refreshing || !hasMore) return
+      const mine = listEpoch
+      // The list may have been replaced since this button was drawn. Asking for the next
+      // page then would only be dropped after the answer, so it is not asked at all.
+      if (epoch.current !== mine) return
       const from = offset
       setLoadingMore(true)
       try {
@@ -269,12 +281,14 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
         })
         setOffset(from + rows.length)
         setHasMore(answer?.hasMore === true)
+        // A page that lands clears the failure of the attempt before it.
+        setListError('')
       } catch (error) {
         if (mounted.current && epoch.current === mine) setListError(messageOf(error))
       } finally {
         if (mounted.current && epoch.current === mine) setLoadingMore(false)
       }
-    }, [root, loadingMore, hasMore, fetchPage, offset])
+    }, [root, loadingMore, loading, refreshing, hasMore, listEpoch, fetchPage, offset])
 
     const refresh = useCallback(async () => {
       if (!root || refreshing || loading || loadingMore) return
@@ -287,10 +301,17 @@ export function createPane(React, { call, getCharts = () => null } = {}) {
         const nextRoot = repoAnswer?.root ?? ''
         if (nextRoot !== root) {
           // The working folder moved to another repository. Nothing from the old one may
-          // stay selected, and the list effect reads the first page on its own.
+          // stay on screen: the rows, the window and the selection all belong to the
+          // previous repository, and a click on one of them would ask the new one for a
+          // sha it does not have. The list effect reads the first page on its own.
+          setCommits([])
+          setOffset(0)
+          setHasMore(false)
           setSelected('')
           setDetail(null)
           setDetailState('idle')
+          setListError('')
+          setLoading(true)
           setRoot(nextRoot)
           return
         }

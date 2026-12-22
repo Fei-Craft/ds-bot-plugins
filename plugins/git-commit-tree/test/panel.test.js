@@ -552,3 +552,117 @@ test('a page that lands after the filters changed is dropped', async () => {
   assert.ok(!textOf(tree).includes('chore: older work'))
   pane.unmount()
 })
+
+test('a load more cannot append a page while the list is read from the start', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let reads = 0
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': REPO,
+    'git-log': (payload) => {
+      if (payload.offset > 0) {
+        return { root: REPO.root, ref: payload.ref, limit: payload.limit, offset: payload.offset, hasMore: false, commits: [EXTRA] }
+      }
+      reads += 1
+      if (reads > 1) {
+        return gate.then(() => ({
+          root: REPO.root, ref: payload.ref, limit: payload.limit, offset: 0, hasMore: false, commits: COMMITS,
+        }))
+      }
+      return { root: REPO.root, ref: payload.ref, limit: payload.limit, offset: 0, hasMore: true, commits: COMMITS }
+    },
+    'git-commit': DETAIL,
+  })
+  const settled = await settle(pane)
+  const more = findAll(settled, node => typeof node.props?.onClick === 'function' && textOf(node).includes('加载更多'))[0]
+  assert.ok(more, 'the first page offers another page')
+
+  findAll(settled, byClass('gct-input'))[0].props.onChange({ target: { value: 'fix' } })
+  findAll(pane.rerender(), byClass('gct-filters'))[0].props.onSubmit({ preventDefault() {} })
+  const reading = pane.rerender()
+  assert.equal(
+    findAll(reading, node => typeof node.props?.onClick === 'function' && textOf(node).includes('加载更多')).length,
+    0,
+    'the old window offers no next page while the list is read again',
+  )
+  // The button from the old window is still on a stale tree: clicking it must not
+  // read a page at the offset that window had.
+  more.props.onClick({})
+  release()
+  const tree = await settle(pane)
+
+  assert.equal(
+    pane.calls.filter(entry => entry.endpoint === 'git-log' && entry.payload.offset > 0).length,
+    0,
+    'no page is read at the offset of the list that was replaced',
+  )
+  assert.equal(findAll(tree, node => node.props?.role === 'option').length, 2, 'the first page of the new filter is what is listed')
+  assert.ok(!textOf(tree).includes('chore: older work'))
+  pane.unmount()
+})
+
+test('a refresh that finds another repository drops the old rows before the new page lands', async () => {
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let repos = 0
+  let reads = 0
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': () => (repos++ === 0 ? REPO : REPO_B),
+    'git-log': (payload) => {
+      reads += 1
+      if (reads === 1) {
+        return { root: REPO.root, ref: payload.ref, limit: payload.limit, offset: 0, hasMore: false, commits: COMMITS }
+      }
+      return gate.then(() => ({
+        root: REPO_B.root, ref: payload.ref, limit: payload.limit, offset: 0, hasMore: false, commits: COMMITS_B,
+      }))
+    },
+    'git-commit': DETAIL,
+  })
+  const settled = await settle(pane)
+  assert.equal(findAll(settled, node => node.props?.role === 'option').length, 2)
+
+  findAll(settled, node => node.props?.['aria-label'] === '刷新')[0].props.onClick({})
+  await flush()
+  const reading = pane.rerender()
+  assert.equal(
+    findAll(reading, node => node.props?.role === 'option').length,
+    0,
+    'no row of the previous repository stays on screen under the new path',
+  )
+  assert.ok(textOf(reading).includes('正在读取提交历史'), 'the list says it is reading again')
+
+  release()
+  const tree = await settle(pane)
+  assert.equal(findAll(tree, node => node.props?.role === 'option').length, 1)
+  assert.ok(textOf(tree).includes('chore: other repository'))
+  pane.unmount()
+})
+
+test('a page that lands clears the failure of the attempt before it', async () => {
+  let pages = 0
+  const pane = mount({ sessionId: 's1', visible: true, active: true }, {
+    'git-repo': REPO,
+    'git-log': (payload) => {
+      if (payload.offset === 0) {
+        return { root: REPO.root, ref: payload.ref, limit: payload.limit, offset: 0, hasMore: true, commits: COMMITS }
+      }
+      pages += 1
+      if (pages === 1) throw new Error('timeout')
+      return { root: REPO.root, ref: payload.ref, limit: payload.limit, offset: payload.offset, hasMore: false, commits: [EXTRA] }
+    },
+    'git-commit': DETAIL,
+  })
+  const moreOf = tree => findAll(tree, node => typeof node.props?.onClick === 'function' && textOf(node).includes('加载更多'))[0]
+
+  let tree = await settle(pane)
+  moreOf(tree).props.onClick({})
+  tree = await settle(pane)
+  assert.ok(textOf(tree).includes('timeout'), 'the failed page says why')
+
+  moreOf(tree).props.onClick({})
+  tree = await settle(pane)
+  assert.ok(!textOf(tree).includes('timeout'), 'the page that landed cleared the failure')
+  assert.ok(textOf(tree).includes('chore: older work'))
+  pane.unmount()
+})

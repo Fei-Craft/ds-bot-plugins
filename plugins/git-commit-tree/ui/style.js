@@ -150,7 +150,7 @@ export const PANEL_CSS = `
 .gct-list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--bt-ink-2); font-size: 11px; line-height: 15px; }
 .gct-list-head strong { color: var(--bt-ink); font-weight: 600; }
 
-.gct-graph-wrap { position: relative; flex: 1 1 auto; min-height: 120px; overflow: auto; border: 1px solid var(--bt-line); border-radius: 10px; background: var(--bt-card); }
+.gct-graph-wrap { position: relative; flex: 1 1 auto; min-height: 88px; overflow: auto; border: 1px solid var(--bt-line); border-radius: 10px; background: var(--bt-card); }
 .gct-canvas { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
 .gct-path { fill: none; stroke: var(--gct-lane, var(--bt-line-2)); stroke-width: 1.5px; stroke-linecap: round; }
 .gct-lane-0 { --gct-lane: var(--bt-accent); }
@@ -202,9 +202,13 @@ export const PANEL_CSS = `
 .gct-note { padding: 10px; color: var(--bt-ink-2); font-size: 12px; line-height: 18px; text-align: center; }
 .gct-error { padding: 10px; color: var(--bt-danger); font-size: 12px; line-height: 18px; }
 
+/* The detail shares the leftover height with the list instead of claiming a fixed one:
+   a short panel shrinks both and each scrolls inside itself, rather than overflowing the
+   root and cutting the bottom of the detail off. */
 .gct-detail {
+  flex: 0 1 auto;
   max-height: 44%;
-  min-height: 74px;
+  min-height: 0;
   overflow: auto;
   box-sizing: border-box;
   padding: 10px;
@@ -255,6 +259,8 @@ export const PANEL_CSS = `
   .gct-filters { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .gct-root * { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+  /* Cancel the animation instead of shortening it: a 0.01ms iteration of an infinite
+     spin turns the refresh icon faster than the 900ms one it replaces. */
+  .gct-root * { transition-duration: 0.01ms !important; animation: none !important; }
 }
 `
