@@ -1,0 +1,26 @@
+{
+  "id": "dsh:dsbot-thread-map",
+  "name": "Thread Map",
+  "description": "Sidebar app that turns long Bot and group conversations into a branching milestone timeline with click-to-jump navigation and a shared follow-up checklist.",
+  "author": "DS Bot",
+  "category": "productivity",
+  "kind": "dsh",
+  "version": "0.1.0",
+  "tags": [
+    "thread-map",
+    "timeline",
+    "todo",
+    "sidebar"
+  ],
+  "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+  "install": {
+    "packageName": "dsbot-thread-map",
+    "spec": "github:Fei-Craft/ds-bot-plugins#0712c657555abb2d1bb9a09b605ce20858162865&path:plugins/thread-map"
+  },
+  "locales": {
+    "zh": {
+      "name": "对话脉络",
+      "description": "侧边栏应用：将长对话和群聊梳理为可视化分支脉络与时间轴，支持点击跳转定位消息并沉淀遗留待办清单。"
+    }
+  }
+}
