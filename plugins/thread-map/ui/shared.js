@@ -1504,3 +1504,58 @@ export function countBranchSizes(nodes = []) {
   }
   return counts
 }
+
+/**
+ * Resolve which milestone node owns a to-do item.
+ * Prefers the item's explicit `nodeId` whenever it is consistent with the item's session and
+ * message/turn anchor (so multiple milestones sharing an anchor keep their assigned tasks),
+ * and falls back to anchor matching to recover stale or missing `nodeId`s across ranges.
+ */
+export function createTodoNodeResolver(allNodes = []) {
+  const list = Array.isArray(allNodes) ? allNodes : []
+  const byId = new Map(list.filter(Boolean).map(node => [node.id, node]))
+  const byAnchor = new Map()
+  const bySession = new Map()
+  for (const node of list) {
+    if (!node) continue
+    const sid = typeof node.sessionId === 'string' ? node.sessionId : ''
+    if (Number.isInteger(node.turn)) {
+      const turnKey = `${sid}\0${node.turn}`
+      if (!byAnchor.has(turnKey)) byAnchor.set(turnKey, node)
+      if (!bySession.has(sid)) bySession.set(sid, [])
+      bySession.get(sid).push(node)
+    }
+    if (typeof node.messageId === 'string' && node.messageId) {
+      const msgKey = `${sid}\0m:${node.messageId}`
+      if (!byAnchor.has(msgKey)) byAnchor.set(msgKey, node)
+    }
+  }
+  return (item) => {
+    if (!item || typeof item !== 'object') return null
+    const sid = typeof item.sessionId === 'string' ? item.sessionId : ''
+    const direct = typeof item.nodeId === 'string' && item.nodeId ? byId.get(item.nodeId) : null
+    if (direct) {
+      const sessionConsistent = !sid || !direct.sessionId || sid === direct.sessionId
+      const messageConsistent = !item.messageId || !direct.messageId || item.messageId === direct.messageId
+      const turnConsistent = !Number.isInteger(item.turn)
+        || !Number.isInteger(direct.turn)
+        || (item.turn >= direct.turn
+          && (Number.isInteger(direct.endTurn) ? item.turn <= direct.endTurn : item.turn === direct.turn))
+      if (sessionConsistent && messageConsistent && turnConsistent) return direct
+    }
+    if (typeof item.messageId === 'string' && item.messageId) {
+      const byMessage = byAnchor.get(`${sid}\0m:${item.messageId}`)
+      if (byMessage) return byMessage
+    }
+    if (Number.isInteger(item.turn)) {
+      const exact = byAnchor.get(`${sid}\0${item.turn}`)
+      if (exact) return exact
+      const sessionNodes = bySession.get(sid) ?? []
+      const ranged = sessionNodes.find(node => Number.isInteger(node.turn)
+        && item.turn >= node.turn
+        && (Number.isInteger(node.endTurn) ? item.turn <= node.endTurn : item.turn === node.turn))
+      if (ranged) return ranged
+    }
+    return null
+  }
+}

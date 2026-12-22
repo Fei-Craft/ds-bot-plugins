@@ -866,12 +866,18 @@ test('current-range analysis preserves open AI to-dos from earlier parts and rea
     assert.ok(addNewTexts.includes('Manual on new part'))
     assert.ok(addNewTexts.includes('New part open task'), 'new-part heuristic open to-do must survive add despite stale AI map')
     assert.ok(addNewTexts.includes('New part done task'))
+    assert.ok(addNewTexts.includes('Old part AI task'), 'earlier-part open AI to-do must survive add in a new part')
+    assert.ok(addNewTexts.includes('Current AI task'), 'previous-part open AI to-do must survive add in a new part')
 
     const clearOnNewPart = await post({ action: 'todo', payload: { sessionId: 'b1c', range: 'current', action: 'clear-done' } })
     assert.equal(clearOnNewPart.status, 200)
     assert.equal(clearOnNewPart.json.value.todos.some(item => item.text === 'New part done task'), false)
+    assert.ok(clearOnNewPart.json.value.todos.some(item => item.text === 'Old part AI task'), 'earlier-part open AI to-do must survive clear-done in a new part')
+    assert.ok(clearOnNewPart.json.value.todos.some(item => item.text === 'Current AI task'), 'previous-part open AI to-do must survive clear-done in a new part')
     const readNewPartAfterClear = await post({ action: 'read', payload: { sessionId: 'b1c', range: 'current' } })
     assert.equal(readNewPartAfterClear.json.value.map.todos.some(item => item.text === 'New part done task'), false, 'cleared new-part heuristic item must stay tombstoned')
+    assert.ok(readNewPartAfterClear.json.value.map.todos.some(item => item.text === 'Old part AI task'))
+    assert.ok(readNewPartAfterClear.json.value.map.todos.some(item => item.text === 'Current AI task'))
 
     await service.dispose()
   } finally {
@@ -963,4 +969,122 @@ test('analyzeMap preserves and upgrades open heuristic to-dos re-extracted by AI
   } finally {
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('explicitly adding an existing heuristic suggestion promotes it to a durable manual task across AI analyses', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-promote-manual-'))
+  try {
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map')
+    await mkdir(pluginDataDir, { recursive: true })
+    const bot = { id: 'b1', name: 'Helper', sessionId: 'b1', parts: ['b1'] }
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: id => (id === 'b1' ? bot : undefined),
+      roomOf: () => undefined,
+      partsOf: () => [{ sessionId: 'b1' }],
+      chatOwners: new Map([['b1', 'b1']]),
+      roomOwners: new Map(),
+      pastOwners: new Map(),
+      defaultModel: async () => 'test/model',
+      isLocalAgentRoute: () => false,
+      assembleLlm: async () => ({
+        finish: { kind: 'stop' },
+        blocks: () => [{
+          type: 'text',
+          text: JSON.stringify({
+            origin: { title: 'Staging check', summary: 'Staging check', turn: 1 },
+            branches: [{ id: 'main', label: 'Main', status: 'active' }],
+            nodes: [{
+              id: 'n1', title: 'Check staging', summary: 'Summary', kind: 'origin', status: 'active',
+              branchId: 'main', parentId: null, turn: 1, partIndex: 1,
+            }],
+            todos: [],
+          }),
+        }],
+      }),
+    }
+    const service = createThreadMapService({
+      ctx: {
+        sessionController: {
+          page: async ({ beforeSeq }) => {
+            if (beforeSeq !== undefined) return { records: [], hasMore: false }
+            return {
+              records: [
+                { event: { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 1000 } },
+                { event: { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Next steps?' }] }, time: 1001 } },
+                { event: { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: '- [ ] Verify staging' }] }, time: 1002 } },
+                { event: { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 1003 } },
+              ],
+              hasMore: false,
+            }
+          },
+        },
+      },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    const initial = await post({ action: 'read', payload: { sessionId: 'b1' } })
+    const suggested = initial.json.value.map.todos.find(item => item.text === 'Verify staging')
+    assert.ok(suggested)
+    assert.equal(suggested.source, 'heuristic')
+
+    // User explicitly submits 'Verify staging' in the add form -> promoted to durable 'user' task without duplicating.
+    const added = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'add', text: 'Verify staging' } })
+    assert.equal(added.status, 200)
+    const matches = added.json.value.todos.filter(item => item.text === 'Verify staging')
+    assert.equal(matches.length, 1)
+    assert.equal(matches[0].id, suggested.id)
+    assert.equal(matches[0].source, 'user')
+
+    // AI analysis covers turn 1 and omits 'Verify staging' -> promoted manual task must remain.
+    const analyzed = await post({ action: 'analyze', payload: { sessionId: 'b1', range: 'current' } })
+    assert.equal(analyzed.status, 200)
+    const surviving = analyzed.json.value.map.todos.find(item => item.text === 'Verify staging')
+    assert.ok(surviving, 'manually saved suggestion must survive an AI analysis that omits it')
+    assert.equal(surviving.source, 'user')
+    assert.equal(surviving.id, suggested.id)
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('createTodoNodeResolver honors explicit nodeId when multiple milestones share an anchor and recovers stale nodeIds', async () => {
+  const { createTodoNodeResolver } = await import('../ui/shared.js')
+  const nodes = [
+    { id: 'n_outage', title: 'Investigate outage', sessionId: 's1', turn: 2, messageId: 'm2' },
+    { id: 'n_rollback', title: 'Plan rollback', sessionId: 's1', turn: 2, messageId: 'm2' },
+    { id: 'n_verify', title: 'Verify fix', sessionId: 's1', turn: 3, endTurn: 5, messageId: 'm3' },
+  ]
+  const resolve = createTodoNodeResolver(nodes)
+  assert.equal(
+    resolve({ id: 't1', nodeId: 'n_outage', sessionId: 's1', turn: 2, messageId: 'm2' })?.id,
+    'n_outage',
+  )
+  assert.equal(
+    resolve({ id: 't2', nodeId: 'n_rollback', sessionId: 's1', turn: 2, messageId: 'm2' })?.id,
+    'n_rollback',
+  )
+  assert.equal(
+    resolve({ id: 't3', nodeId: 'stale_id', sessionId: 's1', turn: 4 })?.id,
+    'n_verify',
+  )
+  assert.equal(
+    resolve({ id: 't4', nodeId: 'n_outage', sessionId: 's1', turn: 4 })?.id,
+    'n_verify',
+    'inconsistent nodeId for a different turn should fall back to matching anchor',
+  )
 })

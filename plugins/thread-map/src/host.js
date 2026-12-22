@@ -861,6 +861,47 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
     return !analyzedPart || analyzedPart === currentSessionId
   }
 
+  function buildHeuristicSeed(existingList, scope, range, loaded, roomTodos) {
+    const seed = buildHeuristicMap({
+      scopeId: scope.scopeId,
+      scopeKind: scope.scopeKind,
+      sessionId: scope.sessionId,
+      range,
+      turns: loaded.turns,
+      existingTodos: [],
+      roomTodos: [],
+      hasEarlierParts: loaded.hasEarlierParts,
+    })
+    const coveredPartSessions = new Set(
+      loaded.turns.map(turn => turn?.sessionId).filter(sid => typeof sid === 'string' && sid),
+    )
+    const coveredTurnKeys = new Set()
+    for (const turn of loaded.turns) {
+      if (typeof turn?.sessionId === 'string' && Number.isInteger(turn.turn)) {
+        coveredTurnKeys.add(`${turn.sessionId}:${turn.turn}`)
+      }
+    }
+    const isCovered = (item) => {
+      const sid = typeof item?.sessionId === 'string' && item.sessionId ? item.sessionId : null
+      if (!sid || !coveredPartSessions.has(sid)) return false
+      if (!Number.isInteger(item.turn)) return true
+      return coveredTurnKeys.has(`${sid}:${item.turn}`)
+    }
+    // Heuristic seeding is never an authoritative AI re-analysis: preserve all open AI to-dos
+    // (across all parts) plus any open heuristic to-dos anchored outside the loaded turns.
+    const preservedOpen = existingList.filter(item => (
+      item && item.dismissed !== true && item.done !== true
+      && (item.source === 'ai' || (item.source === 'heuristic' && !isCovered(item)))
+    ))
+    const freshHeuristic = (seed.todos ?? []).filter(item => item && item.source === 'heuristic')
+    const merged = mergeTodos(existingList, [...preservedOpen, ...freshHeuristic], { roomTodos })
+    return {
+      ...seed,
+      todos: merged.visible,
+      _storedTodos: merged.stored,
+    }
+  }
+
   async function readMap(body, signal) {
     const scope = resolveScope(body.sessionId)
     const range = body.range === 'all' ? 'all' : 'current'
@@ -902,16 +943,10 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       }
     }
     const existingSanitized = (store?.todos ?? []).map(item => sanitizeTodo(scope.sessionId, item))
-    const heuristic = sanitizeMapRecord(scope.sessionId, buildHeuristicMap({
-      scopeId: scope.scopeId,
-      scopeKind: scope.scopeKind,
-      sessionId: scope.sessionId,
-      range,
-      turns: loaded.turns,
-      existingTodos: existingSanitized,
-      roomTodos,
-      hasEarlierParts: loaded.hasEarlierParts,
-    }))
+    const heuristic = sanitizeMapRecord(
+      scope.sessionId,
+      buildHeuristicSeed(existingSanitized, scope, range, loaded, roomTodos),
+    )
     return {
       map: publicMap(heuristic),
       staleCount: 0,
@@ -1120,16 +1155,7 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
       // and clear-done sees them even after advancing to a new part.
       if (!savedMapMatchesCurrentPart(store.maps?.[range], range, scope.sessionId)) {
         const loaded = await loadTurns(scope, range, signal)
-        const seed = buildHeuristicMap({
-          scopeId: scope.scopeId,
-          scopeKind: scope.scopeKind,
-          sessionId: scope.sessionId,
-          range,
-          turns: loaded.turns,
-          existingTodos: list,
-          roomTodos,
-          hasEarlierParts: loaded.hasEarlierParts,
-        })
+        const seed = buildHeuristicSeed(list, scope, range, loaded, roomTodos)
         list = [...(seed._storedTodos ?? seed.todos)].map(item => sanitizeTodo(scope.sessionId, item))
       }
       const now = Date.now()
@@ -1158,8 +1184,11 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
           item?.dismissed !== true && typeof item.text === 'string' && normalizeFingerprint(item.text) === fp
         ))
         if (existingIdx >= 0) {
-          // Keep the existing item's done/sync/anchor state instead of unshifting a duplicate that shadows it.
-          list[existingIdx] = { ...list[existingIdx], updatedAt: now }
+          // Promote local suggestions ('heuristic'/'ai') to durable 'user' tasks when the user
+          // explicitly saves them, while preserving ID, done/sync state, anchor, and room semantics.
+          const existing = list[existingIdx]
+          const promotedSource = existing.source === 'room' ? 'room' : 'user'
+          list[existingIdx] = { ...existing, source: promotedSource, updatedAt: now }
         } else {
           assertCapacity()
           const item = {

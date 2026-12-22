@@ -1,7 +1,7 @@
 // DS Bot Side App / Mini App UI plugin for Thread Map.
 // Registers into `sidebar.right.pane.tab` (`teamOnly: true`), so it appears ONLY inside
 // the right sidebar `+` menu and opens as a native, closable tab inside `BotPanel`.
-import { applyBranchCollapse, computeFlowGraph, lineageOf } from './shared.js'
+import { applyBranchCollapse, computeFlowGraph, createTodoNodeResolver, lineageOf } from './shared.js'
 
 const ROUTE = '/api/dsbot-thread-map'
 const HIGHLIGHT_CLASS = 'bt-message-jump'
@@ -1016,45 +1016,7 @@ export function apply(ctx) {
     const openTodos = useMemo(() => allTodos.filter(item => !item.done), [allTodos])
     const doneTodos = useMemo(() => allTodos.filter(item => item.done), [allTodos])
 
-    const resolveTodoNode = useMemo(() => {
-      const byId = new Map(allNodes.map(node => [node.id, node]))
-      const byAnchor = new Map()
-      const bySession = new Map()
-      for (const node of allNodes) {
-        if (!node) continue
-        const sid = typeof node.sessionId === 'string' ? node.sessionId : ''
-        if (Number.isInteger(node.turn)) {
-          byAnchor.set(`${sid}\0${node.turn}`, node)
-          if (!bySession.has(sid)) bySession.set(sid, [])
-          bySession.get(sid).push(node)
-        }
-        if (typeof node.messageId === 'string' && node.messageId) {
-          byAnchor.set(`${sid}\0m:${node.messageId}`, node)
-        }
-      }
-      return (item) => {
-        if (!item || typeof item !== 'object') return null
-        const sid = typeof item.sessionId === 'string' ? item.sessionId : ''
-        if (typeof item.messageId === 'string' && item.messageId) {
-          const byMessage = byAnchor.get(`${sid}\0m:${item.messageId}`)
-          if (byMessage) return byMessage
-        }
-        if (Number.isInteger(item.turn)) {
-          const exact = byAnchor.get(`${sid}\0${item.turn}`)
-          if (exact) return exact
-          const sessionNodes = bySession.get(sid) ?? []
-          const ranged = sessionNodes.find(node => Number.isInteger(node.turn)
-            && item.turn >= node.turn
-            && (Number.isInteger(node.endTurn) ? item.turn <= node.endTurn : item.turn === node.turn))
-          if (ranged) return ranged
-        }
-        const direct = typeof item.nodeId === 'string' && item.nodeId ? byId.get(item.nodeId) : null
-        if (!direct) return null
-        if (sid && direct.sessionId && sid !== direct.sessionId) return null
-        if (Number.isInteger(item.turn) && Number.isInteger(direct.turn) && item.turn !== direct.turn) return null
-        return direct
-      }
-    }, [allNodes])
+    const resolveTodoNode = useMemo(() => createTodoNodeResolver(allNodes), [allNodes])
 
     const openTodoCountByNode = useMemo(() => {
       const counts = new Map()
