@@ -7,10 +7,8 @@ import { createThreadMapService } from './src/host.js'
 
 export const name = 'dsbot-thread-map'
 export const inject = {
-  dsBotPlugins: { required: true },
-  connection: { required: true },
-  sessionController: { required: false },
-  llm: { required: false },
+  required: ['dsBotPlugins', 'connection'],
+  optional: ['sessionController', 'llm'],
 }
 
 export const THREAD_MAP_ROUTE = '/api/dsbot-thread-map'
@@ -139,26 +137,41 @@ export function apply(ctx) {
         },
       },
       mount(host) {
-        const connection = host.ctx?.connection ?? ctx.connection ?? ctx.get?.('connection')
+        const hostCtx = host.ctx ?? ctx
         const dataDir = typeof host.pluginDataDir === 'function' ? host.pluginDataDir() : undefined
         const service = createThreadMapService({
-          ctx: host.ctx ?? ctx,
+          ctx: hostCtx,
           rt: host.rt,
           dataDir,
         })
         let stopRoute = null
-        if (typeof connection?.fetch?.register === 'function') {
+        const attachRoute = () => {
+          if (stopRoute) return true
+          const connection = host.ctx?.connection ?? host.ctx?.get?.('connection') ?? ctx.connection ?? ctx.get?.('connection')
+          if (typeof connection?.fetch?.register !== 'function') return false
           stopRoute = connection.fetch.register({
             path: THREAD_MAP_ROUTE,
             methods: ['POST'],
             requestBody: 'streaming',
             fetch: createRouteHandler({ service, rt: host.rt }),
           })
-        } else {
-          host.rt?.warn?.('dsbot-thread-map: connection.fetch.register unavailable; route disabled')
+          return true
+        }
+        let offConn = null
+        if (!attachRoute()) {
+          host.rt?.warn?.('dsbot-thread-map: connection.fetch.register not ready; waiting for connection service')
+          offConn = hostCtx?.on?.('internal/service', (key) => {
+            if (key === 'connection' && attachRoute()) {
+              try { offConn?.() } catch { /* ignore */ }
+              offConn = null
+            }
+          }) ?? null
         }
         host.onDispose(async () => {
+          try { offConn?.() } catch { /* ignore */ }
+          offConn = null
           try { stopRoute?.() } catch { /* ignore */ }
+          stopRoute = null
           await service.dispose()
         })
       },

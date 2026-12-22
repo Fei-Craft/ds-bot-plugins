@@ -1300,14 +1300,15 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
           }
         }
         if (idx >= 0) list.splice(idx, 1)
-        if (target.source !== 'user') {
-          const tomb = makeTombstone(target.id, target.text, now)
-          if (tomb) {
-            list.push(tomb)
-            const active = list.filter(item => item?.dismissed !== true)
-            const dismissed = list.filter(item => item?.dismissed === true).slice(-MAX_DISMISSED)
-            list = [...active, ...dismissed]
-          }
+        // Always record a hash-only tombstone (zero plaintext) so deleted items—including
+        // promoted user tasks originally extracted from the transcript—do not resurrect on re-parse.
+        // Explicit re-addition via `action: 'add'` clears the matching tombstone.
+        const tomb = makeTombstone(target.id, target.text, now)
+        if (tomb) {
+          list.push(tomb)
+          const active = list.filter(item => item?.dismissed !== true)
+          const dismissed = list.filter(item => item?.dismissed === true).slice(-MAX_DISMISSED)
+          list = [...active, ...dismissed]
         }
       } else if (action === 'clear-done') {
         const active = []
@@ -1324,10 +1325,8 @@ export function createThreadMapService({ ctx: ctxOpt, rt, dataDir } = {}) {
           const isDone = liveRoomTodo ? liveRoomTodo.done === true : item.done === true
           if (isDone) {
             if (roomTodoId) roomIdsToRemove.add(roomTodoId)
-            if (item.source !== 'user') {
-              const tomb = makeTombstone(item.id, item.text, now)
-              if (tomb) pendingTombstones.push(tomb)
-            }
+            const tomb = makeTombstone(item.id, item.text, now)
+            if (tomb) pendingTombstones.push(tomb)
             continue
           }
           active.push(liveRoomTodo ? { ...item, done: liveRoomTodo.done === true } : item)

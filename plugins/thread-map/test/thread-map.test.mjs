@@ -1129,7 +1129,7 @@ test('resolveScope resolves rolled-over group sessions via canonical rt.groupOwn
       botOf: () => undefined,
       roomOf: id => (id === 'r1' ? roomA : (id === 'r2' ? roomB : undefined)),
       sessionOfRoom: room => room?.sessionId ?? room?.id,
-      partsOf: id => [{ sessionId: id === 'r1' ? 'r1_part2' : 'r2_part3' }],
+      partsOf: (_botId, roomId) => [{ sessionId: roomId === 'r1' ? 'r1_part2' : 'r2_part3' }],
       chatOwners: new Map(),
       groupOwners: new Map([
         ['r1_part2', { roomId: 'r1' }],
@@ -1183,6 +1183,7 @@ test('resolveScope resolves rolled-over group sessions via canonical rt.groupOwn
     assert.equal(readA.json.value.map.scopeKind, 'room')
     assert.equal(readA.json.value.map.scopeId, 'r1')
     assert.ok(readA.json.value.map.todos.some(item => item.text === 'Check alerts' && item.source === 'room'))
+    assert.ok(readA.json.value.map.todos.some(item => item.text === 'Verify pager policy'), 'r1_part2 transcript events must be loaded via partsOf(undefined, roomId)')
 
     const readB = await post({ action: 'read', payload: { sessionId: 'r2_part3' } })
     assert.equal(readB.status, 200)
@@ -1192,6 +1193,125 @@ test('resolveScope resolves rolled-over group sessions via canonical rt.groupOwn
     const analyzeA = await post({ action: 'analyze', payload: { sessionId: 'r1_part2', range: 'current' } })
     assert.equal(analyzeA.status, 200)
     assert.equal(analyzeA.json.value.map.mode, 'ai')
+
+    await service.dispose()
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('deleting a promoted user to-do writes a hash-only tombstone that prevents rediscovery until re-added, and inject uses Cordis array contract with late connection retry', async () => {
+  const { inject, apply } = await import('../index.js')
+  assert.deepEqual(inject, {
+    required: ['dsBotPlugins', 'connection'],
+    optional: ['sessionController', 'llm'],
+  })
+
+  // Late `connection` service arrival via `internal/service` still mounts the route.
+  const home = await mkdtemp(join(tmpdir(), 'dsb-tmap-late-conn-'))
+  try {
+    const listeners = []
+    let registeredRoute = null
+    let mountedHost = null
+    let disposed = false
+    const ctx = {
+      dsBotPlugins: {
+        registerPlugin(def) {
+          mountedHost = def
+          return () => {}
+        },
+      },
+      on(event, fn) {
+        listeners.push({ event, fn })
+        return () => {}
+      },
+      effect() {},
+    }
+    apply(ctx)
+    assert.ok(mountedHost)
+    let onDisposeFn = null
+    mountedHost.mount({
+      ctx,
+      rt: { home, warn: () => {} },
+      pluginDataDir: () => join(home, 'plugin-data', 'ext_thread-map'),
+      onDispose: fn => { onDisposeFn = fn },
+    })
+    assert.equal(registeredRoute, null)
+    ctx.connection = {
+      fetch: {
+        register(spec) {
+          registeredRoute = spec
+          return () => { disposed = true }
+        },
+      },
+    }
+    for (const l of listeners) if (l.event === 'internal/service') l.fn('connection')
+    assert.equal(registeredRoute?.path, THREAD_MAP_ROUTE)
+    await onDisposeFn?.()
+    assert.equal(disposed, true)
+
+    // Deleting a promoted user to-do must write a hash-only tombstone and prevent rediscovery.
+    const pluginDataDir = join(home, 'plugin-data', 'ext_thread-map-tomb')
+    await mkdir(pluginDataDir, { recursive: true })
+    const bot = { id: 'b1', name: 'Helper', sessionId: 'b1', parts: ['b1'] }
+    const rt = {
+      home,
+      readOnly: () => undefined,
+      load: async () => {},
+      botOf: id => (id === 'b1' ? bot : undefined),
+      roomOf: () => undefined,
+      partsOf: () => [{ sessionId: 'b1' }],
+      chatOwners: new Map([['b1', 'b1']]),
+      groupOwners: new Map(),
+      pastOwners: new Map(),
+    }
+    const service = createThreadMapService({
+      ctx: {
+        sessionController: {
+          page: async ({ beforeSeq }) => {
+            if (beforeSeq !== undefined) return { records: [], hasMore: false }
+            return {
+              records: [
+                { event: { seq: 1, type: 'turn/start', data: { turn: 1 }, time: 1000 } },
+                { event: { seq: 2, type: 'user/message', data: { content: [{ type: 'text', text: 'Next?' }] }, time: 1001 } },
+                { event: { seq: 3, type: 'assistant/message', data: { content: [{ type: 'text', text: '- [ ] Audit secret rotation' }] }, time: 1002 } },
+                { event: { seq: 4, type: 'turn/end', data: { turn: 1 }, time: 1003 } },
+              ],
+              hasMore: false,
+            }
+          },
+        },
+      },
+      rt,
+      dataDir: pluginDataDir,
+    })
+    const handler = createRouteHandler({ service, rt })
+    const post = async (payload) => {
+      const res = await handler(new Request(`http://127.0.0.1${THREAD_MAP_ROUTE}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }))
+      return { status: res.status, json: await res.json() }
+    }
+
+    // Promote heuristic suggestion to user task via explicit add.
+    const added = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'add', text: 'Audit secret rotation' } })
+    const item = added.json.value.todos.find(t => t.text === 'Audit secret rotation')
+    assert.equal(item?.source, 'user')
+
+    // Delete the promoted user task -> must stay deleted on next read (no resurrection!) and store zero plaintext.
+    const removed = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'remove', id: item.id } })
+    assert.equal(removed.status, 200)
+    const afterRead = await post({ action: 'read', payload: { sessionId: 'b1' } })
+    assert.equal(afterRead.json.value.map.todos.some(t => t.text === 'Audit secret rotation'), false, 'deleted promoted user task must not resurrect on next extraction')
+    const rawDisk = await readFile(join(pluginDataDir, chatMapFile('b1')), 'utf8')
+    assert.equal(rawDisk.includes('Audit secret rotation'), false, 'tombstone must not persist plaintext')
+
+    // Explicit re-add clears the tombstone and restores the task.
+    const reAdded = await post({ action: 'todo', payload: { sessionId: 'b1', action: 'add', text: 'Audit secret rotation' } })
+    assert.equal(reAdded.status, 200)
+    assert.ok(reAdded.json.value.todos.some(t => t.text === 'Audit secret rotation' && t.source === 'user'))
 
     await service.dispose()
   } finally {
