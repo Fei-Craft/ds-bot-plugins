@@ -27,6 +27,8 @@ DS Bot's **Plugins** panel reads [`registry.json`](registry.json) from this repo
 
 ## Submitting a plugin
 
+See [CONTRIBUTING.md](CONTRIBUTING.md#submitting-a-plugin) for the full workflow, the rules and how to test a change. In short:
+
 1. Fork this repository and add `manifests/<your-plugin-id>.json` following `schema/plugin.schema.json`.
 2. Run `npm run build` to regenerate `registry.json`, then verify with `npm run validate`.
 3. Open a pull request. CI automatically validates schema compliance, safe HTTPS links, secret-handling rules (no hardcoded credentials), and `registry.json` freshness.
