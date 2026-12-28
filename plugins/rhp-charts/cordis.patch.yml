@@ -1,0 +1,4 @@
+- insert:
+    - id: rhp-charts
+      name: ds-bot-plugin-rhp-charts
+      config: {}
