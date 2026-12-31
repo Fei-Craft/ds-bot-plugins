@@ -1,0 +1,30 @@
+{
+  "id": "dsh:dsh-llm-key-pool",
+  "name": "Key Pool",
+  "description": "Key pools for DeepSeek Harness and DS Bot. When a member runs out of quota or weekly quota, hits a rate limit, fails auth or stops working, the request switches to the next line and the turn keeps going. Multiple pools with independent cooldowns, priority or weighted rotation. Managed in Settings; no API keys stored.",
+  "author": "Alexfoohao",
+  "version": "0.7.1",
+  "category": "tools",
+  "kind": "dsh",
+  "tags": [
+    "key-pool",
+    "failover",
+    "model",
+    "llm",
+    "api-key",
+    "dsh-plugin",
+    "ds-bot"
+  ],
+  "homepage": "https://mymota.pro/dsh/llm-key-pool.html",
+  "repository": "https://github.com/Alexfoohao/dsh-llm-key-pool",
+  "install": {
+    "packageName": "dsh-llm-key-pool",
+    "spec": "github:Alexfoohao/dsh-llm-key-pool#faf975f79fbb1647dbee7b35d144f9f72c702b51"
+  },
+  "locales": {
+    "zh": {
+      "name": "号池（多池 / 自动切换）",
+      "description": "DeepSeek Harness、DS Bot 号池：额度、周额度、限流、鉴权失败或线路失效时换线续答。多池独立冷却、优先级或按权重轮换，设置页管理，不存密钥。"
+    }
+  }
+}
