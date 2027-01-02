@@ -71,6 +71,289 @@
           "description": "官方 Playwright MCP 服务（@playwright/mcp），在独立外部浏览器窗口运行，不显示在 DS Bot 侧边栏。"
         }
       }
+    },
+    {
+      "id": "dsh:ds-bot-plugin-pomodoro-timer",
+      "name": "Pomodoro Sit Timer",
+      "description": "Sidebar app that times one work segment at a time and chimes when it ends, with completed-segment and focus-time stats and a 1-180 minute length. No lock, no forced break, no backend: the timer is a deadline in the sidebar and the chime is synthesised. Adapted from pomodoro-sit-timer by 1602WinXP (MIT).",
+      "author": "1602WinXP (original); DS Bot sidebar adaptation",
+      "category": "productivity",
+      "kind": "dsh",
+      "version": "0.1.0",
+      "tags": [
+        "pomodoro",
+        "timer",
+        "focus",
+        "sidebar"
+      ],
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-plugin-pomodoro-timer",
+        "spec": "github:Fei-Craft/ds-bot-plugins#24c91c20ab7c5b2f0c35987f6d6a9011ca73ac0e&path:plugins/pomodoro-timer"
+      },
+      "locales": {
+        "zh": {
+          "name": "番茄钟 · 久坐提醒",
+          "description": "侧边栏应用：一次只计一个工作段，走完响铃提醒，并统计完成段数与累计专注时长，段长 1–180 分钟。不锁状态、不强制休息、无后端；计时是侧边栏内的截止时间，提示音现场合成。改编自 1602WinXP 的 pomodoro-sit-timer（MIT）。"
+        }
+      }
+    },
+    {
+      "id": "dsh:ds-bot-plugin-timezone-guard",
+      "name": "Timezone Guard",
+      "description": "Sidebar app that answers whether now is a reasonable time to message someone in another city: one verdict from their local time, both clocks, a 24-hour day strip and a searchable city picker. Computed in the sidebar with no network and no backend. Adapted from A/时差保安 by FineCat (MIT).",
+      "author": "FineCat (original); DS Bot sidebar adaptation",
+      "category": "productivity",
+      "kind": "dsh",
+      "version": "0.1.0",
+      "tags": [
+        "timezone",
+        "clock",
+        "sidebar",
+        "productivity"
+      ],
+      "repository": "https://github.com/Fei-Craft/ds-bot-plugins",
+      "install": {
+        "packageName": "ds-bot-plugin-timezone-guard",
+        "spec": "github:Fei-Craft/ds-bot-plugins#5af1d93f75baa0f6c5850d2fcce00c7731a5994f&path:plugins/timezone-guard"
+      },
+      "locales": {
+        "zh": {
+          "name": "时差保安",
+          "description": "侧边栏应用：按对方城市的当地时间给出「现在该不该开口」的结论，配双时钟、24 格昼夜条和可搜索的城市选择。全部在侧边栏内本地计算，不联网、无后端。改编自 FineCat 的 A/时差保安（MIT）。"
+        }
+      }
+    },
+    {
+      "id": "dsh:ds-headbot",
+      "name": "DS Headbot",
+      "description": "Multi-team manager for DeepSeek Harness and DS Bot: run and manage multiple independent DSH + DS Bot instances with audited team communication and Feishu support.",
+      "author": "idaydayup2023",
+      "version": "0.4.33",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "multi-team",
+        "manager",
+        "feishu"
+      ],
+      "homepage": "https://github.com/idaydayup2023/ds-headbot",
+      "repository": "https://github.com/idaydayup2023/ds-headbot",
+      "install": {
+        "packageName": "ds-headbot",
+        "spec": "github:idaydayup2023/ds-headbot#71dea84e40ecac69d0891d91700b39528ed9083d"
+      },
+      "locales": {
+        "zh": {
+          "name": "DS Headbot",
+          "description": "基于同一 DSH 环境管理多个并行 DS Bot 团队实例的上层管理插件，支持跨团队审计通信与飞书接入。"
+        }
+      }
+    },
+    {
+      "id": "dsh:dsbot-channel",
+      "name": "DSBot Channel",
+      "description": "Message gateway plugin for DS Bot that bridges events from external platforms into a Bot and routes replies back to the source conversation.",
+      "author": "zerodegress",
+      "version": "0.7.1",
+      "category": "tools",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "channel",
+        "gateway",
+        "messaging"
+      ],
+      "homepage": "https://github.com/zerodegress/dsbot-channel",
+      "repository": "https://github.com/zerodegress/dsbot-channel",
+      "install": {
+        "packageName": "dsbot-channel",
+        "spec": "dsbot-channel@0.7.1"
+      },
+      "locales": {
+        "zh": {
+          "name": "DSBot Channel",
+          "description": "DS Bot 消息网关插件：将多外部平台消息事件接入 Bot，并将回复精准路由回原会话。"
+        }
+      }
+    },
+    {
+      "id": "dsh:dsbot-starboard",
+      "name": "Starboard",
+      "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
+      "author": "HEKI111",
+      "version": "0.2.4",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "collaboration",
+        "dashboard",
+        "starboard"
+      ],
+      "homepage": "https://github.com/HEKI111/dsbot-starboard",
+      "repository": "https://github.com/HEKI111/dsbot-starboard",
+      "install": {
+        "packageName": "dsbot-starboard",
+        "spec": "dsbot-starboard@0.2.4"
+      },
+      "locales": {
+        "zh": {
+          "name": "Starboard",
+          "description": "DS Bot 实时协作星图：展示活跃任务、私聊委派、等待关系和原生 Bot 形象。"
+        }
+      }
+    },
+    {
+      "id": "dsh:dsh-enhance",
+      "name": "DSH Enhance",
+      "description": "Markdown themes, select-text annotations with pins, file and link context menus, and dual-app UI enhancements for DeepSeek Harness and DS Bot.",
+      "author": "laughmaker",
+      "version": "0.4.3",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsh-plugin",
+        "markdown",
+        "annotation",
+        "ui",
+        "sidebar"
+      ],
+      "homepage": "https://github.com/laughmaker/dsh-enhance",
+      "repository": "https://github.com/laughmaker/dsh-enhance",
+      "install": {
+        "packageName": "dsh-enhance",
+        "spec": "dsh-enhance@0.4.3"
+      },
+      "locales": {
+        "zh": {
+          "name": "DSH Enhance",
+          "description": "为 DeepSeek Harness 与 DS Bot 提供 Markdown 排版主题、划词批注、文件与链接菜单及双端界面增强。"
+        }
+      }
+    },
+    {
+      "id": "dsh:dsh-mnemon",
+      "name": "DSH Mnemon",
+      "description": "Composable, view-based memory system for DeepSeek Harness and DS Bot with local runtime memory, project documents, pluggable memory spaces, and self-evolving skills.",
+      "author": "omdsh-dev",
+      "version": "0.5.72",
+      "category": "data",
+      "kind": "dsh",
+      "tags": [
+        "memory",
+        "dsh-plugin",
+        "mnemon",
+        "context",
+        "knowledge",
+        "skills"
+      ],
+      "homepage": "https://github.com/omdsh-dev/dsh-mnemon",
+      "repository": "https://github.com/omdsh-dev/dsh-mnemon",
+      "install": {
+        "packageName": "dsh-mnemon",
+        "spec": "dsh-mnemon@0.5.72"
+      },
+      "locales": {
+        "zh": {
+          "name": "DSH Mnemon",
+          "description": "面向 DeepSeek Harness 与 DS Bot 的可组合分层记忆系统，开箱提供本地运行时记忆、项目档案、可插拔记忆空间与自进化技能。"
+        }
+      }
+    },
+    {
+      "id": "dsh:dsh-reflex",
+      "name": "DSH Reflex",
+      "description": "Layered reflex arc for DS Bot: low-cost L0 fact collection and L1 local decision scoring that wakes L2 Bots only when attention is needed.",
+      "author": "onesmash",
+      "version": "0.12.0",
+      "category": "tools",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsh-plugin",
+        "reflex",
+        "watchdog",
+        "event-driven",
+        "wake"
+      ],
+      "homepage": "https://github.com/onesmash/dsh-reflex",
+      "repository": "https://github.com/onesmash/dsh-reflex",
+      "install": {
+        "packageName": "dsh-reflex",
+        "spec": "dsh-reflex@0.12.0"
+      },
+      "locales": {
+        "zh": {
+          "name": "DSH Reflex",
+          "description": "为 DS Bot 增加三层反射弧：低开销 L0 事实采集与 L1 本地决策打分，仅在值得关注时唤醒 L2 Bot。"
+        }
+      }
+    },
+    {
+      "id": "dsh:everos-dsh-plugin",
+      "name": "EverOS Memory",
+      "description": "Automatic cross-session Markdown-native memory for DeepSeek Harness with pre-step recall and turn capture. Requires a local EverOS service (uv tool install everos && everos init).",
+      "author": "EverMind-AI",
+      "version": "0.2.0",
+      "category": "data",
+      "kind": "dsh",
+      "tags": [
+        "memory",
+        "dsh-plugin",
+        "everos",
+        "context",
+        "markdown"
+      ],
+      "homepage": "https://github.com/EverMind-AI/plugins/tree/main/dsh",
+      "repository": "https://github.com/EverMind-AI/plugins",
+      "install": {
+        "packageName": "@everos-ai/dsh-plugin",
+        "spec": "@everos-ai/dsh-plugin@0.2.0"
+      },
+      "locales": {
+        "zh": {
+          "name": "EverOS 记忆",
+          "description": "面向 DeepSeek Harness 的跨会话 Markdown 原生自动记忆插件，支持每轮前自动召回与回合捕获。需先在本地安装并初始化 EverOS 服务（uv tool install everos && everos init）。"
+        }
+      }
+    },
+    {
+      "id": "dsh:nowledge-mem-deepseek-harness",
+      "name": "Nowledge Mem (nmem)",
+      "description": "Cross-tool graph-augmented memory layer for DeepSeek Harness with startup context, prompt-time recall, MCP memory tools, and turn-end thread capture. Requires local nmem CLI and Nowledge Mem service (or remote NMEM_MCP_URL).",
+      "author": "Nowledge Labs",
+      "version": "0.2.6",
+      "category": "data",
+      "kind": "dsh",
+      "tags": [
+        "memory",
+        "dsh-plugin",
+        "nmem",
+        "nowledge-mem",
+        "knowledge-graph",
+        "mcp"
+      ],
+      "homepage": "https://mem.nowledge.co/docs/integrations/deepseek-harness",
+      "repository": "https://github.com/nowledge-co/nowledge-mem-deepseek-harness",
+      "install": {
+        "packageName": "nowledge-mem-deepseek-harness",
+        "spec": "github:nowledge-co/nowledge-mem-deepseek-harness#38e82312c02b9e7a84f90ec558621a0a0f814c6c"
+      },
+      "locales": {
+        "zh": {
+          "name": "Nowledge Mem (nmem)",
+          "description": "跨工具知识图谱记忆层插件，提供会话启动上下文注入、提问时记忆召回、MCP 记忆工具与回合结束线程捕获。需先安装本地 nmem CLI 与 Nowledge Mem 服务（或配置远程 NMEM_MCP_URL）。"
+        }
+      }
     }
   ]
 }
