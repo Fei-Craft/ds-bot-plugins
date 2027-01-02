@@ -49,16 +49,26 @@ for (const branch of branches) {
   }
 }
 
+const loginOf = entity => entity?.author?.login ?? 'ghost'
+
 const rows = issues.map(issue => {
   const labels = issue.labels.map(label => label.name)
   const priorities = labels.filter(name => PRIORITY.test(name))
-  const lastByReporter = issue.comments.filter(comment => comment.author.login === issue.author.login).at(-1)?.createdAt ?? issue.createdAt
+  const author = loginOf(issue)
+  const lastNonReporter = issue.comments.filter(comment => loginOf(comment) !== author).at(-1)
+  const lastByReporter = issue.comments.filter(comment => loginOf(comment) === author).at(-1)
+  const promptTime = lastNonReporter?.createdAt ?? issue.createdAt
+  const reporterRepliedAfterPrompt = Boolean(
+    lastByReporter && new Date(lastByReporter.createdAt).getTime() > new Date(promptTime).getTime(),
+  )
   const problems = []
   if (!labels.some(name => TYPES.includes(name))) problems.push('no type')
   if (priorities.length === 0) problems.push('no priority')
   if (priorities.length > 1) problems.push(`priorities ${priorities.join('+')}`)
-  if (labels.includes('needs-info') && days(lastByReporter) > STALE_DAYS) problems.push(`needs-info, reporter silent ${days(lastByReporter)}d`)
-  return { number: issue.number, title: issue.title, labels, priority: priorities[0], author: issue.author.login, assignees: issue.assignees.map(a => a.login), age: days(issue.createdAt), comments: issue.comments, body: issue.body, problems, pulls: pullRefs.get(issue.number) ?? [], commits: commitRefs.get(issue.number) ?? [] }
+  if (labels.includes('needs-info') && !reporterRepliedAfterPrompt && days(promptTime) > STALE_DAYS) {
+    problems.push(`needs-info, reporter silent ${days(promptTime)}d since prompt`)
+  }
+  return { number: issue.number, title: issue.title, labels, priority: priorities[0], author, assignees: issue.assignees.map(a => a?.login ?? 'ghost'), age: days(issue.createdAt), comments: issue.comments, body: issue.body, problems, pulls: pullRefs.get(issue.number) ?? [], commits: commitRefs.get(issue.number) ?? [] }
 })
 const rank = row => (row.problems.length ? 0 : 1) * 10 + (row.priority ? Number(row.priority[1]) : 5)
 rows.sort((a, b) => rank(a) - rank(b) || b.number - a.number)
@@ -77,7 +87,7 @@ for (const row of rows) {
   lines.push(`T: ${flat(row.title)}`)
   const body = flat(row.body).slice(0, 240)
   if (body) lines.push(`B: ${body}`)
-  const others = row.comments.filter(comment => comment.author.login !== row.author).slice(-2).map(comment => `@${comment.author.login}: ${flat(comment.body).slice(0, 160)}`)
+  const others = row.comments.filter(comment => loginOf(comment) !== row.author).slice(-2).map(comment => `@${loginOf(comment)}: ${flat(comment.body).slice(0, 160)}`)
   if (others.length) lines.push(`C: ${others.join(' || ')}`)
   if (row.commits.length) lines.push(`FIX: ${row.commits.join(' ;; ')}`)
   if (row.pulls.length) lines.push(`PR: ${row.pulls.map(n => `#${n}`).join(' ')}`)
@@ -86,7 +96,7 @@ for (const row of rows) {
 const loose = pulls.filter(pull => refsIn(`${pull.title}\n${pull.body}`).length === 0)
 if (loose.length) {
   lines.push('## Open pull requests without an open issue', '')
-  for (const pull of loose) lines.push(`- #${pull.number} → ${pull.baseRefName} @${pull.author.login}: ${flat(pull.title).slice(0, 90)}`)
+  for (const pull of loose) lines.push(`- #${pull.number} → ${pull.baseRefName} @${loginOf(pull)}: ${flat(pull.title).slice(0, 90)}`)
   lines.push('')
 }
 

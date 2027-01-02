@@ -15,7 +15,7 @@ A clear bug report, root-cause trace, or accepted feature idea is as valuable as
 1. **No real secrets anywhere.** Do not commit API keys, tokens, cookies, credentials, `DSH_HOME` folders, logs or screenshots with personal data. A sensitive env value or header in a manifest references DS Bot Secrets as `$DSH_SECRET_<NAME>`; never put a plaintext value or key there.
 2. **Only original material; respect upstream licenses.** Do not copy code, text, icons, logos or other graphics from other products or websites. Do not vendor files whose license forbids redistribution or mirroring: a plugin that wraps an upstream project fetches or depends on it, and does not copy its files. Code under a license compatible with Apache 2.0 is the only exception: say where it comes from and add its notice under `plugins/<name>/NOTICE.md` (with the license text under `plugins/<name>/licenses/`). To name a third-party product that a plugin connects to, use that product's official logo, with its source and owner noted.
 3. **`registry.json` is generated.** Change `manifests/*.json` (and `plugins/` or `templates/` when they change), run `npm run build` and commit the new `registry.json`. Never edit `registry.json` by hand.
-4. **Self-hosted install specs are pinned.** A `dsh` manifest whose `install.spec` points at this repository names a full commit; renew it with `npm run pin` (see [Merge conflicts](#merge-conflicts)).
+4. **Self-hosted install specs are pinned.** A `dsh` manifest whose `install.spec` points at this repository names a full commit; renew it with `npm run pin` (when the repository has a pin script; see [Merge conflicts](#merge-conflicts)).
 5. **Every change is validated.** Run `npm run validate` for every change, and `npm test` when the repository has a test script (see [Test a change](#test-a-change)).
 
 ## How we work
@@ -114,7 +114,7 @@ Run at the repository root:
 ```sh
 npm run build      # validate manifests and regenerate registry.json
 npm run validate   # validate manifests and check that registry.json is current
-npm run pin        # renew the pinned commit of self-hosted install specs
+npm run pin        # renew the pinned commit of self-hosted install specs (when the repository has a pin script)
 npm test           # plugin tests, when the repo has a test script
 ```
 

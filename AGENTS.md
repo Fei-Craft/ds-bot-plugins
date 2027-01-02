@@ -18,7 +18,7 @@ A listed plugin is usually a short manifest; a plugin hosted here also carries i
 1. **No secrets.** Never write, print or commit API keys, tokens, cookies, credentials or `DSH_HOME` contents. A sensitive env value or header in a manifest references DS Bot Secrets as `$DSH_SECRET_<NAME>`; never put a plaintext value or key there. Use an isolated `DSH_HOME` when you try a plugin, and never point anything at `~/.dsh`.
 2. **Only original material; respect upstream licenses.** Do not copy code, text, icons, logos or graphics from other products or websites. Do not vendor files whose license forbids redistribution or mirroring. Code under a license compatible with Apache 2.0 is the only exception: say where it comes from and add its notice (see the `NOTICE.md` under `plugins/<name>/` and its `licenses/` folder). To name a third-party product that a plugin connects to, use that product's official logo, with its source and owner noted.
 3. **`registry.json` is generated.** Change `manifests/*.json` (and `plugins/` or `templates/` when they change), then run `npm run build` and commit the new `registry.json`. Never edit `registry.json` by hand.
-4. **Self-hosted install specs are pinned.** A `dsh` manifest whose `install.spec` points at this repository (`github:Fei-Craft/ds-bot-plugins#<commit>&path:plugins/<name>`) names a full commit, renewed with `npm run pin`. Never hand-edit the commit, and never leave a placeholder in a spec.
+4. **Self-hosted install specs are pinned.** A `dsh` manifest whose `install.spec` points at this repository (`github:Fei-Craft/ds-bot-plugins#<commit>&path:plugins/<name>`) names a full commit, renewed with `npm run pin` (when the repository has a pin script). Never hand-edit the commit, and never leave a placeholder in a spec.
 5. **Do not touch the user's own DSH data.** Tests and manual checks use their own temporary folder (`HOME`/`DSH_HOME` under the system temp folder). Never point a test at `~/.dsh` or at a DSH that the user runs.
 
 ## Commands
@@ -28,7 +28,7 @@ Run at the repository root with Node.js 22.19 or later (or 24 and later).
 ```sh
 npm run build      # validate manifests and regenerate registry.json
 npm run validate   # validate manifests and check that registry.json is current (what CI runs)
-npm run pin        # renew the pinned commit of self-hosted install specs
+npm run pin        # renew the pinned commit of self-hosted install specs (when the repository has a pin script)
 npm test           # plugin tests, when the repo has a test script
 ```
 

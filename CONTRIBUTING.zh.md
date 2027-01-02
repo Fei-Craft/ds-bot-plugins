@@ -15,7 +15,7 @@
 1. **任何地方都不放真实密钥。** 不要提交 API key、token、cookie、凭据、`DSH_HOME` 目录、日志，或带个人信息的截图。插件清单里的敏感 env 值或 header 一律用 `$DSH_SECRET_<NAME>` 引用 DS Bot 密钥，不要填明文值或密钥。
 2. **只用原创素材，尊重上游许可。** 不要从其他产品或网站复制代码、文字、图标、logo 或其他图形。不要打包（vendor）许可禁止再分发或镜像的文件：包装上游项目的插件应当拉取或依赖上游，而不是复制它的文件。唯一例外是与 Apache 2.0 兼容许可的代码：注明出处，并把它的声明加进 `plugins/<name>/NOTICE.md`（许可文本放在 `plugins/<name>/licenses/`）。
 3. **`registry.json` 是生成的。** 改 `manifests/*.json`（`plugins/` 或 `templates/` 有变化时一起改），运行 `npm run build`，再提交新的 `registry.json`。不要手改 `registry.json`。
-4. **本仓库自托管的安装规格固定到提交。** `dsh` 插件清单的 `install.spec` 指向本仓库时，必须是一个完整的提交号；用 `npm run pin` 更新（见[合并冲突](#合并冲突)）。
+4. **本仓库自托管的安装规格固定到提交。** `dsh` 插件清单的 `install.spec` 指向本仓库时，必须是一个完整的提交号；用 `npm run pin` 更新（当仓库存在 pin 脚本时，见[合并冲突](#合并冲突)）。
 5. **每个改动都要校验。** 每个改动都要跑 `npm run validate`；仓库有 test 脚本时还要跑 `npm test`（见[测试改动](#测试改动)）。
 
 ## 协作方式
@@ -114,7 +114,7 @@
 ```sh
 npm run build      # 校验插件清单并重新生成 registry.json
 npm run validate   # 校验插件清单并检查 registry.json 是否最新
-npm run pin        # 更新自托管安装规格固定的提交
+npm run pin        # 更新自托管安装规格固定的提交（当仓库存在 pin 脚本时）
 npm test           # 插件测试（仓库有 test 脚本时）
 ```
 
