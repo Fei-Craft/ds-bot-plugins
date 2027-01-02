@@ -185,9 +185,9 @@
     {
       "id": "dsh:dsbot-starboard",
       "name": "Starboard",
-      "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
+      "description": "A live DS Bot collaboration board for DeepSeek Harness: GPU-accelerated star-trail rendering, active tasks, private delegations, waiting and approval states, native Bot avatars, direct session jump, and optional model/token telemetry.",
       "author": "HEKI111",
-      "version": "0.2.4",
+      "version": "0.3.1",
       "category": "productivity",
       "kind": "dsh",
       "tags": [
@@ -202,12 +202,12 @@
       "repository": "https://github.com/HEKI111/dsbot-starboard",
       "install": {
         "packageName": "dsbot-starboard",
-        "spec": "dsbot-starboard@0.2.4"
+        "spec": "dsbot-starboard@0.3.1"
       },
       "locales": {
         "zh": {
           "name": "Starboard",
-          "description": "DS Bot 实时协作星图：展示活跃任务、私聊委派、等待关系和原生 Bot 形象。"
+          "description": "面向 DeepSeek Harness 的 DS Bot 实时协作星图：GPU 加速星轨渲染，展示活跃任务、私聊委派、等待回执与待确认状态、原生 Bot 形象，支持直达会话及可选的模型与 Token 遥测。"
         }
       }
     },
