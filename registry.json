@@ -183,6 +183,35 @@
       }
     },
     {
+      "id": "dsh:dsbot-popup",
+      "name": "DS Bot Message Popup",
+      "description": "Custom floating desktop notifications for DS Bot: Windows native transparent banners (in-app fallback on other OS), 5 themes, 12 sounds, direct approvals, smart mute, and click-to-jump — 100% local.",
+      "author": "HEKI111",
+      "version": "0.1.6",
+      "category": "productivity",
+      "kind": "dsh",
+      "tags": [
+        "ds-bot",
+        "dsbot",
+        "dsh-plugin",
+        "notification",
+        "popup",
+        "desktop"
+      ],
+      "homepage": "https://github.com/HEKI111/dsbot-popup",
+      "repository": "https://github.com/HEKI111/dsbot-popup",
+      "install": {
+        "packageName": "dsbot-popup",
+        "spec": "dsbot-popup@0.1.6"
+      },
+      "locales": {
+        "zh": {
+          "name": "DS Bot 消息弹窗",
+          "description": "DS Bot 自定义桌面消息弹窗：Windows 原生透明悬浮横幅（其他平台壳内降级），5 套主题、12 套音效，支持弹窗直批、智能静默与点击直达，全本地运行。"
+        }
+      }
+    },
+    {
       "id": "dsh:dsbot-starboard",
       "name": "Starboard",
       "description": "A live DS Bot collaboration board for DeepSeek Harness: active tasks, private delegations, waiting relationships, and native Bot avatars.",
