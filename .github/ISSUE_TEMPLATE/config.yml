@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & help
+    url: https://github.com/Fei-Craft/DS-Bot/discussions/new?category=q-a
+    about: How to install or use a plugin — ask in DS Bot Discussions, not Issues.
+  - name: New plugin requests & ideas
+    url: https://github.com/Fei-Craft/DS-Bot/discussions/new?category=ideas
+    about: Suggest a plugin or an idea — in DS Bot Discussions. Accepted ideas that ship may earn git Co-author credit.

@@ -1,0 +1,64 @@
+name: Bug report / 报告 bug
+description: A plugin in the registry or its manifest does not work as it should. / 收录的插件或插件清单有功能不正常。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Please add a screenshot.** A screenshot of the whole window tells us more than a paragraph. A report with only one sentence cannot be fixed and may be closed.
+        **请附截图。** 一张整窗截图比一段文字有用得多。只有一句话的报告修不了，可能会被直接关闭。
+
+        Security problems: **Security** tab → **Report a vulnerability**. Questions, ideas and new plugin requests: [DS Bot Discussions](https://github.com/Fei-Craft/DS-Bot/discussions).
+        安全问题请在 **Security** 页私下报告；提问、想法和新插件需求请发到 [DS Bot Discussions](https://github.com/Fei-Craft/DS-Bot/discussions)。
+
+        Good reports matter as much as PRs: if a clear report directly leads to a fix, we may credit you as a git Co-author using your GitHub noreply address (let us know in the issue if you prefer not to be listed).
+        高质量的报告与 PR 同等宝贵：如果你的清晰复现直接促成了修复，我们可能会用你的 GitHub noreply 邮箱将你列为提交的 Co-author（如不希望写入 Git 历史，请在 Issue 中说明）。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 发生了什么？
+      description: What you did, what you expected, and what happened instead. Copy the exact error text. / 你做了什么、期望什么、实际发生了什么。报错请复制原文。
+    validations:
+      required: true
+  - type: input
+    id: plugin
+    attributes:
+      label: Plugin / 插件
+      description: The plugin id from the Plugins panel or the manifest, for example `dsh:ds-bot-plugin-adeck`. If it is not listed in the registry, say which one it is. / 插件面板或清单里的插件 ID，例如 `dsh:ds-bot-plugin-adeck`；不在索引里就写清是哪个插件。
+      placeholder: dsh:ds-bot-plugin-adeck
+    validations:
+      required: true
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshot (strongly recommended) / 截图（强烈建议）
+      description: Paste it here (Ctrl+V or ⌘V) or drag it in. A screen recording works too. / 直接粘贴（Ctrl+V 或 ⌘V）或拖进来，录屏也可以。
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. Open the Plugins panel and install "…" / 打开插件面板，安装「…」
+        2. Send "…" in a Bot chat / 在 Bot 聊天里发送「…」
+        3. The plugin panel shows "…" / 插件面板显示「…」
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Versions / 版本
+      description: DS Bot version, DSH version (DSH Desktop or `@deepseek-ai/dsh`), the plugin's install spec or commit (from the Plugins panel or the manifest), and your operating system. / DS Bot 版本、DSH 版本（DSH Desktop 或 `@deepseek-ai/dsh`）、插件的安装规格或提交（插件面板或清单里能看到），以及操作系统。
+      placeholder: |
+        DS Bot: 0.4.13
+        DSH: 0.2.2-rc.5 (DSH Desktop / DSH Web)
+        Plugin: github:Fei-Craft/ds-bot-plugins#<commit>&path:plugins/…
+        OS: Windows 11
+    validations:
+      required: true
+  - type: checkboxes
+    id: clean
+    attributes:
+      label: Privacy / 隐私
+      options:
+        - label: This report has no API keys, tokens or personal data. / 报告里没有 API key、token 或个人信息。
+          required: true

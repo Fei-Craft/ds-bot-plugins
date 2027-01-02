@@ -1,0 +1,126 @@
+name: PR Merge Guard
+
+# Dedicated merge-guard workflow isolated from comment/review events so a skipped run on
+# issue_comment or pull_request_review can never satisfy or shadow branch protection.
+# Publishes commit status "PR merge guard" (distinct from job name "Evaluate merge guard")
+# on each open PR head SHA: the status fails while the PR carries "needs-product-ok" and
+# passes otherwise. It checks out no PR code and reads only the PR's labels through the
+# API.
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-merge-guard-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  evaluate-merge-guard:
+    name: Evaluate merge guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Evaluate needs-product-ok guard
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+
+            const { owner, repo } = context.repo;
+            const PRODUCT_OK_LABEL = 'needs-product-ok';
+
+            async function publishStatus(prNumber, sha, verdict, { strict = true } = {}) {
+              if (!sha) return;
+              const description = (verdict.ok
+                ? verdict.summary
+                : `${verdict.reasons.map((r) => r.code).join(', ')}: ${verdict.summary}`).slice(0, 140);
+              let lastErr = null;
+              for (let attempt = 1; attempt <= 3; attempt += 1) {
+                try {
+                  await github.rest.repos.createCommitStatus({
+                    owner,
+                    repo,
+                    sha,
+                    state: verdict.ok ? 'success' : 'failure',
+                    context: 'PR merge guard',
+                    description,
+                    target_url: `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`,
+                  });
+                  return;
+                } catch (err) {
+                  lastErr = err;
+                  if (attempt < 3) await new Promise((r) => setTimeout(r, 500 * attempt));
+                }
+              }
+              const msg = `PR #${prNumber}: failed to publish commit status after 3 attempts (${lastErr?.message || lastErr})`;
+              if (strict) throw new Error(msg);
+              core.warning(msg);
+            }
+
+            const prNumber = context.payload.pull_request?.number;
+            if (!prNumber) return;
+
+            const fallbackSha = context.payload.pull_request?.head?.sha || '';
+            let livePr = null;
+            let verdict;
+            try {
+              const prRes = await github.rest.pulls.get({ owner, repo, pull_number: prNumber });
+              livePr = prRes.data;
+              if (!livePr || livePr.state !== 'open') {
+                core.info(`PR #${prNumber} is no longer open; skipping merge guard.`);
+                return;
+              }
+
+              const labels = Array.isArray(livePr.labels) ? livePr.labels : [];
+              const blocked = labels.some((l) => String(l?.name || '').toLowerCase() === PRODUCT_OK_LABEL);
+              verdict = blocked
+                ? {
+                    ok: false,
+                    reasons: [{
+                      code: PRODUCT_OK_LABEL,
+                      message: `PR has the "${PRODUCT_OK_LABEL}" label and requires maintainer product sign-off before merging.`,
+                    }],
+                    summary: `PR has the "${PRODUCT_OK_LABEL}" label and requires maintainer product sign-off before merging.`,
+                  }
+                : { ok: true, reasons: [], summary: 'PR merge guard passed.' };
+            } catch (err) {
+              const msg = `PR merge guard failed closed due to evaluation error: ${err?.message || err}`;
+              verdict = {
+                ok: false,
+                reasons: [{ code: 'merge-guard-error', message: msg }],
+                summary: msg,
+              };
+            }
+
+            const targetSha = livePr?.head?.sha || fallbackSha;
+            await publishStatus(prNumber, targetSha, verdict, { strict: true });
+
+            const summaryLines = [
+              `### PR #${prNumber} merge guard`,
+              `- **Head**: \`${String(targetSha || '').slice(0, 8)}\``,
+              `- **Result**: ${verdict.ok ? 'PASS' : 'BLOCKED'}`,
+            ];
+            if (!verdict.ok) {
+              for (const reason of verdict.reasons) {
+                summaryLines.push(`- **Blocked (${reason.code})**: ${reason.message}`);
+              }
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summaryLines.join('\n')}\n`);
+            }
+
+            if (!verdict.ok) {
+              for (const reason of verdict.reasons) {
+                core.error(reason.message);
+              }
+              core.setFailed(verdict.summary);
+            } else {
+              core.info(verdict.summary);
+            }

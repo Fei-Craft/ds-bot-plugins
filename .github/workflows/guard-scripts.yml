@@ -1,0 +1,29 @@
+name: Guard Scripts
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/check-pure-base-sync*'
+      - '.github/workflows/pr-triage-labels.yml'
+      - '.github/workflows/guard-scripts.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/check-pure-base-sync*'
+      - '.github/workflows/pr-triage-labels.yml'
+      - '.github/workflows/guard-scripts.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check-pure-base-sync:
+    name: Test guard scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Run guard script tests
+        run: node --test scripts/check-pure-base-sync.test.mjs
